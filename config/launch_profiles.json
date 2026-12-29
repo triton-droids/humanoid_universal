@@ -1,0 +1,344 @@
+{
+  "default_profile": "soccer_dry_run",
+  "platform_defaults": {
+    "triton": {
+      "real": "soccer_real",
+      "dry_run": "soccer_dry_run",
+      "base": "robot_base"
+    },
+    "booster_k1": {
+      "real": "booster_k1_real",
+      "dry_run": "booster_k1_dry_run",
+      "rl_soccer": "booster_k1_rl_soccer",
+      "base": "booster_k1_base"
+    },
+    "booster_t1": {
+      "real": "booster_t1_real",
+      "dry_run": "booster_t1_dry_run",
+      "base": "booster_t1_base"
+    }
+  },
+  "profiles": {
+    "robot_base": {
+      "description": "Real-robot base control, safety supervisor, and Motor/Safety Web UI (no soccer BT or vision).",
+      "package": "humanoid_bringup",
+      "launch_file": "robot.launch.py",
+      "args": {
+        "robot": "legs",
+        "can_backend": "cpp",
+        "enable_policy": true,
+        "connect_policy": true,
+        "pd_profile": "tuned",
+        "orientation_source": "message",
+        "realtime": true,
+        "dds_realtime": true,
+        "cpu_pinning": true,
+        "control_cpus": "4,5",
+        "app_cpus": "0-3",
+        "mode_manager": true,
+        "mode_manager_dry_run": false,
+        "start_robot_state_publisher": true,
+        "web_port": 8080,
+        "enable_head_tracking": false,
+        "localhost_only": 1
+      }
+    },
+    "robot_vcan": {
+      "description": "Bench verification on virtual CAN (vcan) with policy + mode manager and no real-time pinning.",
+      "extends": "robot_base",
+      "args": {
+        "realtime": false,
+        "cpu_pinning": false,
+        "mode_manager_dry_run": true
+      }
+    },
+    "soccer_real": {
+      "description": "Full real-robot soccer stack: control + safety + Isaac YOLO/cuVSLAM/STVL + VOR head tracking + BehaviorTree.",
+      "package": "humanoid_ball_chase",
+      "launch_file": "ball_chase.launch.py",
+      "args": {
+        "robot": "legs",
+        "can_backend": "cpp",
+        "enable_policy": true,
+        "connect_policy": true,
+        "pd_profile": "tuned",
+        "orientation_source": "message",
+        "realtime": true,
+        "dds_realtime": true,
+        "cpu_pinning": true,
+        "control_cpus": "5",
+        "app_cpus": "0-4",
+        "mode_manager": true,
+        "mode_manager_dry_run": false,
+        "start_camera": false,
+        "start_agent": true,
+        "start_body_imu_agent": true,
+        "enable_head_tracking": true,
+        "enable_pitch_tracking": true,
+        "head_vor_gain": 0.8,
+        "head_pitch_vor_gain": 0.25,
+        "head_min_angle_rad": -1.65,
+        "head_max_angle_rad": 1.65,
+        "head_pitch_min_rad": -1.0,
+        "head_pitch_max_rad": 0.75,
+        "head_max_speed_rad_s": 1.2,
+        "head_max_accel_rad_s2": 3.0,
+        "head_pitch_max_speed_rad_s": 0.6,
+        "head_pitch_max_accel_rad_s2": 1.5,
+        "vision_detector": "isaac",
+        "vision_target_class": 0,
+        "align_depth": false,
+        "world_model": true,
+        "use_bt": true,
+        "bt_web": false,
+        "bt_head_search": true,
+        "avoidance": "B",
+        "avoidance_backend": "auto",
+        "localization_backend": "auto",
+        "stvl_backend": "external",
+        "enable_vio": true,
+        "enable_field_loc": true,
+        "field_loc_init": "pose",
+        "web_port": 8080,
+        "localhost_only": 1
+      }
+    },
+    "soccer_dry_run": {
+      "description": "Hardware-free Jetson/host dry-run of the full soccer stack (can_backend=none, no agents, Python STVL fallback).",
+      "extends": "soccer_real",
+      "args": {
+        "can_backend": "none",
+        "enable_policy": false,
+        "realtime": false,
+        "cpu_pinning": false,
+        "mode_manager": false,
+        "start_agent": false,
+        "start_body_imu_agent": false,
+        "stvl_backend": "python",
+        "enable_vio": false,
+        "enable_field_loc": false
+      }
+    },
+    "head_tracking": {
+      "description": "Standalone yaw head-tracking node with VOR feedforward and STS3215 soft limits (no detector by default).",
+      "package": "humanoid_vision",
+      "launch_file": "head_tracking.launch.py",
+      "args": {
+        "start_camera": false,
+        "align_depth": false,
+        "color_profile": "1280,720,30",
+        "depth_profile": "640,480,30",
+        "start_agent": false,
+        "start_detector": false,
+        "start_tracker": true,
+        "axis": "yaw",
+        "vor_gain": 0.8,
+        "allow_off_image": true,
+        "min_angle_rad": -1.65,
+        "max_angle_rad": 1.65,
+        "max_speed_rad_s": 1.2,
+        "max_accel_rad_s2": 3.0,
+        "control_rate_hz": 50.0
+      }
+    },
+    "head_vio_track": {
+      "description": "Standalone head VIO + dual-axis VOR tracking bench stack (Pico LSM6DSO IMU + STS3215 pan/tilt + optional vio_localizer).",
+      "package": "humanoid_bringup",
+      "launch_file": "head_vio_track.launch.py",
+      "args": {
+        "serial_port": "/dev/ttyACM0",
+        "auto_boot_repl": true,
+        "enable_torque": false,
+        "servo_max_speed_rad_s": 0.5,
+        "start_robot_state_publisher": true,
+        "start_pico_bridge": true,
+        "head_state_source": "command",
+        "start_head_tracking": true,
+        "enable_pitch_tracking": true,
+        "head_vor_gain": 0.8,
+        "head_pitch_vor_gain": 0.25,
+        "head_min_angle_rad": -1.65,
+        "head_max_angle_rad": 1.65,
+        "head_pitch_min_rad": -1.0,
+        "head_pitch_max_rad": 0.75,
+        "enable_vio": true
+      }
+    },
+    "booster_k1_dry_run": {
+      "description": "Generic perception/BT/avoidance stack + Booster K1 dry-run adapter skeleton (Qualcomm K1 /boostercamera/head/* 544x448, native /odom; cuVSLAM/VIO disabled).",
+      "extends": "soccer_dry_run",
+      "args": {
+        "platform": "booster_k1",
+        "booster_dry_run": true,
+        "mode_manager": true,
+        "mode_manager_dry_run": true,
+        "booster_topic_prefix": "/",
+        "localhost_only": 0,
+        "enable_head_tracking": false,
+        "enable_pitch_tracking": false,
+        "enable_leg_odometry": false,
+        "enable_vio": false,
+        "vision_detector": "football_yolo",
+        "vision_model_path": "td-perception-vio-544x640.onnx",
+        "vision_near_model_path": "td-perception-vio-320x320.onnx",
+        "vision_max_rate_hz": 5.0,
+        "vision_confidence": 0.45,
+        "vision_confirm_window_s": 2.0,
+        "vision_odom_tf_max_lag_s": 0.3,
+        "vision_sensor_thread": true,
+        "vision_tf_ignored_frames": "head_point,head_color_optical_frame",
+        "vision_tentative_timeout_s": 1.5,
+        "booster_odom_tf_max_rate_hz": 50.0,
+        "gaze_kp_yaw": 1.0,
+        "gaze_kp_pitch": 1.0,
+        "gaze_delay_compensation_s": 0.15,
+        "vision_device": "auto",
+        "vision_target_timeout_s": 2.0,
+        "align_depth": true,
+        "vision_require_depth": false,
+        "vision_restamp_image": false,
+        "vision_rgb_topic": "/boostercamera/head/raw/rgb",
+        "vision_depth_topic": "/boostercamera/head/depth",
+        "vision_camera_info_topic": "/boostercamera/head/raw/rgb/camera_info",
+        "vision_depth_camera_info_topic": "/boostercamera/head/depth/camera_info",
+        "gaze_camera_info_topic": "/boostercamera/head/raw/rgb/camera_info",
+        "vision_ball_diameter_m": 0.19,
+        "vision_ball_radius_m": 0.095,
+        "booster_camera_pitch_up_deg": 2.4,
+        "vision_box_scale": 1.042,
+        "vio_attitude_source": "vo",
+        "vio_rig_frame": "camera_link",
+        "vio_vo_topic": "/visual_slam/tracking/odometry"
+      }
+    },
+    "booster_t1_dry_run": {
+      "description": "Generic perception/BT/avoidance stack + Booster T1 dry-run adapter skeleton (RealSense/standard camera topics, no booster_robotics_sdk).",
+      "extends": "booster_k1_dry_run",
+      "args": {
+        "platform": "booster_t1",
+        "booster_camera_pitch_up_deg": 0.0,
+        "vision_box_scale": 1.0,
+        "mode_manager": false,
+        "booster_topic_prefix": "",
+        "vision_model_path": "",
+        "vision_confidence": 0.3,
+        "vision_confirm_window_s": 0.6,
+        "vision_odom_tf_max_lag_s": 0.0,
+        "vision_sensor_thread": false,
+        "vision_near_model_path": "",
+        "vision_max_rate_hz": 0.0,
+        "vision_tf_ignored_frames": "",
+        "gaze_delay_compensation_s": -1.0,
+        "vision_tentative_timeout_s": 0.4,
+        "booster_odom_tf_max_rate_hz": 0.0,
+        "gaze_kp_yaw": 1.0,
+        "gaze_kp_pitch": 1.0,
+        "vision_rgb_topic": "",
+        "vision_depth_topic": "",
+        "vision_camera_info_topic": "",
+        "vision_depth_camera_info_topic": "",
+        "gaze_camera_info_topic": ""
+      }
+    },
+    "booster_k1_base": {
+      "description": "Standalone Booster K1 robot base stack (adapter + generic IMU safety supervisor, zero Triton deps).",
+      "package": "booster_platform_adapter",
+      "launch_file": "booster_robot.launch.py",
+      "args": {
+        "platform_model": "booster_k1",
+        "dry_run": false,
+        "sdk_backend": "auto",
+        "booster_topic_prefix": "/",
+        "enable_safety": true,
+        "estop_mode": "kPrepare",
+        "require_estop_mode": "auto",
+        "localhost_only": 0
+      }
+    },
+    "booster_t1_base": {
+      "description": "Standalone Booster T1 robot base stack (adapter + generic IMU safety supervisor, zero Triton deps).",
+      "extends": "booster_k1_base",
+      "args": {
+        "platform_model": "booster_t1",
+        "booster_topic_prefix": ""
+      }
+    },
+    "booster_k1_first_boot": {
+      "description": "Safe first-boot Booster K1 profile for gantry testing (slow caps 0.3/0.1/0.5, estop->kPrepare, avoidance=off, kick=false, enable_vio=false, localhost_only=0).",
+      "extends": "booster_k1_dry_run",
+      "args": {
+        "booster_dry_run": false,
+        "booster_sdk_backend": "auto",
+        "booster_estop_mode": "kPrepare",
+        "booster_caps_file": "platform_caps_k1_slow.yaml",
+        "enable_safety": true,
+        "enable_vio": false,
+        "avoidance": "off",
+        "kick": false,
+        "vision_detector": "football_yolo",
+        "vision_device": "auto",
+        "vision_target_timeout_s": 2.0,
+        "localhost_only": 0
+      }
+    },
+    "booster_k1_head_only": {
+      "description": "K1 head-tracking test: the head follows the ball at reduced speed; the adapter sends RotateHead only, so walking, kicks and mode changes (e-stop included) never reach the robot.",
+      "extends": "booster_k1_first_boot",
+      "args": {
+        "booster_head_only": true,
+        "mode_manager": false,
+        "head_max_speed_rad_s": 0.6,
+        "head_pitch_max_speed_rad_s": 0.3
+      }
+    },
+    "booster_k1_rl_soccer": {
+      "description": "The K1 plays with booster_deploy's own walk and kick (deploy.py --task k1_bhuman_soccer_bt): the behavior tree chases and decides when to kick; the adapter never commands the robot's body.",
+      "extends": "booster_k1_head_only",
+      "args": {
+        "kick": true,
+        "kick_walk_in": true
+      }
+    },
+    "booster_k1_real": {
+      "description": "Full generic perception/BT/avoidance + native /odom + safety + Booster K1 real SDK/RPC stack (cuVSLAM/VIO disabled on Qualcomm K1).",
+      "extends": "booster_k1_dry_run",
+      "args": {
+        "booster_dry_run": false,
+        "booster_sdk_backend": "auto",
+        "enable_safety": true,
+        "enable_vio": false,
+        "localhost_only": 0
+      }
+    },
+    "booster_t1_real": {
+      "description": "Full generic perception/BT/avoidance + pure VO + safety + Booster T1 real SDK/RPC stack.",
+      "extends": "booster_k1_real",
+      "args": {
+        "platform": "booster_t1",
+        "booster_camera_pitch_up_deg": 0.0,
+        "vision_box_scale": 1.0,
+        "mode_manager": false,
+        "booster_topic_prefix": "",
+        "enable_vio": true,
+        "vision_model_path": "",
+        "vision_confidence": 0.3,
+        "vision_confirm_window_s": 0.6,
+        "vision_odom_tf_max_lag_s": 0.0,
+        "vision_sensor_thread": false,
+        "vision_near_model_path": "",
+        "vision_max_rate_hz": 0.0,
+        "vision_tf_ignored_frames": "",
+        "gaze_delay_compensation_s": -1.0,
+        "vision_tentative_timeout_s": 0.4,
+        "booster_odom_tf_max_rate_hz": 0.0,
+        "gaze_kp_yaw": 1.0,
+        "gaze_kp_pitch": 1.0,
+        "vision_rgb_topic": "",
+        "vision_depth_topic": "",
+        "vision_camera_info_topic": "",
+        "vision_depth_camera_info_topic": "",
+        "gaze_camera_info_topic": ""
+      }
+    }
+  }
+}
