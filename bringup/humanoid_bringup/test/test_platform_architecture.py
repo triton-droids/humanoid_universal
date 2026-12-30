@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import importlib.util
-import shutil
-import subprocess
 from pathlib import Path
 import sys
 
@@ -78,19 +76,29 @@ def test_platform_dep_checker_positive_controls():
 
 
 # ------------------------------------------------------------------ 2. Caps YAML
-def test_all_platform_caps_yaml_files_are_valid():
+def test_platform_caps_validator_accepts_a_valid_manifest(tmp_path):
+    """The manifests themselves live, and are validated, in the platform repositories."""
     validator = _load_script_module(
         'validate_platform_caps', REPO_ROOT / 'scripts' / 'validate_platform_caps.py'
     )
-    files = validator.discover_caps_files(REPO_ROOT)
-    names = {p.name for p in files}
-    # The Booster manifests moved to triton-droids/robocup-simulations
-    # (booster/ros/booster_sdk_client/booster_sdk_client/caps/); validate them with
-    # scripts/validate_platform_caps.py <path>...
-    assert {'platform_caps.yaml'} <= names
-    for path in files:
-        errors = validator.validate_caps_file(path)
-        assert errors == [], f'{path}: {errors}'
+    path = tmp_path / 'platforms' / 'sample' / 'platform_caps.yaml'
+    path.parent.mkdir(parents=True)
+    path.write_text("""
+schema_version: 1
+platform_id: sample
+display_name: Sample
+size_class: mid
+has_arms: false
+dof: {total: 12, legs: 10, arms: 0, head: 2}
+locomotion: {max_vx_m_s: 0.2, max_vy_m_s: 0.0, max_wz_rad_s: 0.5}
+head: {dof: 2, yaw_min_rad: -1.0, yaw_max_rad: 1.0, pitch_min_rad: -0.5, pitch_max_rad: 0.5,
+       max_yaw_speed_rad_s: 1.0, max_pitch_speed_rad_s: 0.5}
+camera: {model: TestCam, color_width: 640, color_height: 480, color_fps: 30,
+         depth_width: 640, depth_height: 480, depth_fps: 30, hfov_deg: 69.0, vfov_deg: 42.0}
+kick: {supported: true, max_distance_m: 2.0, max_ball_speed_m_s: null}
+""", encoding='utf-8')
+    assert validator.discover_caps_files(tmp_path) == [path]
+    assert validator.validate_caps_file(path) == []
 
 
 def test_platform_caps_validator_catches_invalid_entries():
@@ -198,19 +206,14 @@ def _node_executables(actions, ctx) -> set[tuple[str, str]]:
     return out
 
 
-def test_robot_launch_platform_dispatch():
+def test_robot_launch_booster_dispatch():
+    # The Triton default is tested in triton-droids/embedded (platforms/triton/test/): its nodes
+    # need the motor_control_hybrid package.
     try:
         _import_ros_launch()
         import launch_ros  # noqa: F401
     except ImportError as exc:
         pytest.skip(f'ROS 2 launch unavailable: {exc}')
-
-    # Default (triton) keeps cpp_control_node + robstride_can_node, no booster adapter.
-    triton_actions, triton_ctx = _eval_robot_launch({})
-    triton_nodes = _node_executables(triton_actions, triton_ctx)
-    assert ('motor_control_hybrid', 'cpp_control_node') in triton_nodes
-    assert ('motor_control_hybrid', 'robstride_can_node') in triton_nodes
-    assert ('booster_platform_adapter', 'booster_adapter_node') not in triton_nodes
 
     # booster_k1 / booster_t1 start booster_adapter_node + generic safety, skip Triton CAN/control.
     for plat in ('booster_k1', 'booster_t1'):
@@ -436,7 +439,7 @@ def test_ball_chase_launch_platform_dispatch():
     ) == set()
 
 
-# ------------------------------------------------------------------ 5. Package partition & build_platform.sh
+# ------------------------------------------------------------------ 5. Package manifest
 def _read_manifest(path: Path) -> list[str]:
     return [
         line.strip()
@@ -458,99 +461,18 @@ def _discover_workspace_packages(repo_root: Path) -> set[str]:
         name_el = root.find('name')
         if name_el is not None and name_el.text:
             names.add(name_el.text.strip())
-    # Pure-CMake non-ament library (libraries/control_core) is also built by colcon.
-    if (repo_root / 'libraries' / 'control_core' / 'CMakeLists.txt').is_file():
-        names.add('control_core')
     return names
 
 
-def test_universal_and_platform_package_manifests_partition_workspace():
+def test_universal_package_manifest_covers_this_repository():
     universal = _read_manifest(REPO_ROOT / 'platforms' / 'universal_packages.txt')
-    triton = _read_manifest(REPO_ROOT / 'platforms' / 'triton' / 'packages.txt')
-    # The Booster packages live in triton-droids/robocup-simulations (booster/ros/), not here.
-
-    # No duplicates within or across manifests.
-    all_listed = universal + triton
-    assert len(all_listed) == len(set(all_listed)), f'Duplicate package in manifests: {all_listed}'
-
-    # Exact 1:1 coverage of every colcon-discoverable package in the workspace.
+    assert len(universal) == len(set(universal)), f'Duplicate package in manifest: {universal}'
     discovered = _discover_workspace_packages(REPO_ROOT)
-    assert set(all_listed) == discovered, (
-        f'Manifest mismatch. Missing: {discovered - set(all_listed)}; Extra: {set(all_listed) - discovered}'
+    assert set(universal) == discovered, (
+        f'Manifest mismatch. Missing: {discovered - set(universal)}; Extra: {set(universal) - discovered}'
     )
-
-    # Hard separation checks.
-    assert 'motor_control_hybrid' in triton and 'motor_control_hybrid' not in universal
-    assert 'booster_platform_adapter' not in discovered
-    assert 'booster_platform_adapter' not in universal
     assert 'platform_interfaces' in universal
-
-
-def test_build_platform_script_dry_run_selection(tmp_path, monkeypatch):
-    root = tmp_path / 'repo'
-    script = root / 'scripts' / 'build_platform.sh'
-    script.parent.mkdir(parents=True)
-    shutil.copy2(REPO_ROOT / 'scripts' / 'build_platform.sh', script)
-    shutil.copytree(REPO_ROOT / 'platforms', root / 'platforms')
-
-    # Booster targets need the robocup-simulations booster/ros directory.
-    monkeypatch.delenv('BOOSTER_ROS_DIR', raising=False)
-    missing = subprocess.run([str(script), 'booster', '--dry-run'], capture_output=True, text=True)
-    assert missing.returncode == 2
-    assert 'robocup-simulations' in missing.stderr
-    sibling = tmp_path / 'robocup-simulations/booster/ros'
-    (sibling / 'booster_platform_adapter').mkdir(parents=True)
-    (sibling / 'booster_k1_vision').mkdir()
-    for target in ('booster_k1', 'booster', 'booster_t1', 'all'):
-        cmd = subprocess.check_output([str(script), target, '--dry-run'], text=True)
-        assert f'--base-paths {root} {sibling}' in cmd
-        packages = cmd.split('--packages-select ')[1].split()
-        assert {'humanoid_robocup_game', 'booster_sdk_client', 'booster_platform_adapter'} <= set(packages)
-        assert packages.count('booster_k1_vision') == (0 if target == 'booster_t1' else 1)
-        assert cmd.count('colcon build') == 1
-
-    booster_ros = tmp_path / 'booster' / 'ros'
-    (booster_ros / 'booster_platform_adapter').mkdir(parents=True)
-    monkeypatch.setenv('BOOSTER_ROS_DIR', str(booster_ros))
-
-    booster_cmd = subprocess.check_output([str(script), 'booster', '--dry-run'], text=True).strip()
-    assert f'--base-paths {root} {booster_ros}' in booster_cmd
-    assert 'booster_k1_vision' not in booster_cmd
-    assert 'booster_sdk_client' in booster_cmd
-    assert '--build-base build/booster' in booster_cmd
-    assert '--install-base install/booster' in booster_cmd
-    assert 'platform_interfaces' in booster_cmd
-    assert 'booster_platform_adapter' in booster_cmd
-    assert 'motor_control_hybrid' not in booster_cmd
-    assert 'motor_control_interfaces' not in booster_cmd
-    assert 'humanoid_leg_description' not in booster_cmd
-
-    booster_seq = subprocess.check_output(
-        [str(script), 'booster_k1', '--sequential', '--dry-run'], text=True
-    ).strip()
-    assert 'MAKEFLAGS=-j1' in booster_seq
-    assert '--build-base build/booster' in booster_seq
-    assert '--executor sequential --parallel-workers 1' in booster_seq
-    assert '-DCMAKE_BUILD_TYPE=Release' in booster_seq
-
-    booster_shared = subprocess.check_output(
-        [str(script), 'booster', '--shared', '--dry-run'], text=True
-    ).strip()
-    assert '--build-base' not in booster_shared
-
-    triton_cmd = subprocess.check_output([str(script), 'triton', '--dry-run'], text=True).strip()
-    assert '--build-base build/triton' in triton_cmd
-    assert '--install-base install/triton' in triton_cmd
-    assert 'motor_control_hybrid' in triton_cmd
-    assert 'booster_platform_adapter' not in triton_cmd
-
-    univ_cmd = subprocess.check_output([str(script), 'universal', '--dry-run'], text=True).strip()
-    assert '--build-base build/universal' in univ_cmd
-    assert 'platform_interfaces' in univ_cmd
-    assert 'motor_control_hybrid' not in univ_cmd
-    assert 'booster_platform_adapter' not in univ_cmd
-
-
+    assert not {'motor_control_hybrid', 'booster_platform_adapter'} & discovered
 
 
 @pytest.mark.parametrize('platform,package,installed,expected', [

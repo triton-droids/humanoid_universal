@@ -14,13 +14,18 @@ from humanoid_safety.self_collision.checker import (  # noqa: E402
 )
 
 REPO = Path(__file__).resolve().parents[4]
-URDF = str(REPO / 'description/humanoid_leg_description/urdf/human_offset_corrected.urdf')
+# The Triton URDF is in the repository that mounts this one as a submodule.
+DESCRIPTION = next((p / 'description' for p in (REPO, REPO.parent)
+                    if (p / 'description/humanoid_leg_description').is_dir()), None)
+if DESCRIPTION is None:
+    pytest.skip('humanoid_leg_description is not in this checkout', allow_module_level=True)
+URDF = str(DESCRIPTION / 'humanoid_leg_description/urdf/human_offset_corrected.urdf')
 JOINTS = tuple(f'{side}_{joint}_joint' for side in ('left', 'right')
                for joint in ('hip1', 'hip2', 'thigh', 'knee', 'ankle'))
 
 
 def backend(name='pinocchio'):
-    return create_backend(name, URDF, [str(REPO / 'description')], urdf_adjacent_link_pairs(URDF))
+    return create_backend(name, URDF, [str(DESCRIPTION)], urdf_adjacent_link_pairs(URDF))
 
 
 @pytest.fixture(scope='module')
