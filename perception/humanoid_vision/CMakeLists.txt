@@ -49,8 +49,15 @@ endif()
 # Prefer the project-local Ubuntu SDK (scripts/setup_opencv45.sh) when available:
 # 4.5 on Ubuntu 22.04, 4.6 on 24.04. Select it before cv_bridge, whose dependency
 # lookup also calls find_package(OpenCV).
-foreach(_sdk opencv45 opencv46)
-  set(_opencv_config "${CMAKE_CURRENT_SOURCE_DIR}/../../.deps/${_sdk}/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}/cmake/opencv4")
+# .deps is in this repository or in the one that mounts it as a submodule.
+set(_deps_dirs "${CMAKE_CURRENT_SOURCE_DIR}/../../.deps" "${CMAKE_CURRENT_SOURCE_DIR}/../../../.deps")
+set(_opencv_configs)
+foreach(_deps IN LISTS _deps_dirs)
+  foreach(_sdk opencv45 opencv46)
+    list(APPEND _opencv_configs "${_deps}/${_sdk}/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}/cmake/opencv4")
+  endforeach()
+endforeach()
+foreach(_opencv_config IN LISTS _opencv_configs)
   if(EXISTS "${_opencv_config}/OpenCVConfig.cmake")
     set(OpenCV_DIR "${_opencv_config}" CACHE PATH "Ubuntu OpenCV SDK" FORCE)
     break()
@@ -181,8 +188,10 @@ install(
   DESTINATION share/${PROJECT_NAME}/models
 )
 
-install(FILES ../../.deps/tensorrt/yolov8n-face-fp16.engine
-  DESTINATION share/${PROJECT_NAME}/models OPTIONAL)
+foreach(_deps IN LISTS _deps_dirs)
+  install(FILES "${_deps}/tensorrt/yolov8n-face-fp16.engine"
+    DESTINATION share/${PROJECT_NAME}/models OPTIONAL)
+endforeach()
 
 ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
 ament_export_dependencies(cv_bridge Eigen3 OpenCV sensor_msgs)

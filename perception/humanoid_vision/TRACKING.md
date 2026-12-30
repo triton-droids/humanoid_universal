@@ -36,15 +36,15 @@ published after two consecutive detections, other balls are ignored while it is
 tracked, and gaps up to 0.1 s are bridged by prediction. `track_target:=false`
 restores per-frame highest-confidence selection; `target_class_id:=0` keeps only
 the ball class of the td-perception model. See the
-[vision guide](../../docs/humanoid_vision_instructions.md) for tracker parameters.
+[vision guide](https://github.com/triton-droids/embedded/blob/real-port-from-sim/docs/humanoid_vision_instructions.md) for tracker parameters.
 A full detector build needs the configured OpenCV 4.5.x or 4.6.x SDK; `TRACK_ONLY=ON`
 builds just the tracker and requires `start_detector:=false` at launch.
 
 The ROS fixture exercise is `algorithm/test/test_track_node.py`; it needs a
 sourced tracker install and DDS. Model conversion and algorithm details remain
-in [the vision implementation guide](../../docs/humanoid_vision_instructions.md).
+in [the vision implementation guide](https://github.com/triton-droids/embedded/blob/real-port-from-sim/docs/humanoid_vision_instructions.md).
 The original physical-device instructions are retained in
-[hardware/docs](../../hardware/docs/head_tracking_original.md).
+[hardware/docs](https://github.com/triton-droids/embedded/blob/real-port-from-sim/hardware/docs/head_tracking_original.md).
 
 ## Head interface on the robot (pan-tilt)
 

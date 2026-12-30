@@ -49,11 +49,11 @@ data/fall_training/
 # Local raw simulation experiment output
 local_test/reference_warp_results/
 # Ball-chase TensorRT engines (scripts/build_ball_chase_engines.sh), device-specific
-simulation/humanoid_ball_chase/assets/*.engine
-simulation/humanoid_ball_chase/assets/*.engine.json
-simulation/humanoid_ball_chase/assets/*.engine.log
-simulation/humanoid_ball_chase/assets/*.engine.tmp
-simulation/humanoid_ball_chase/assets/.trt-timing.cache*
+perception/humanoid_ball_chase/assets/*.engine
+perception/humanoid_ball_chase/assets/*.engine.json
+perception/humanoid_ball_chase/assets/*.engine.log
+perception/humanoid_ball_chase/assets/*.engine.tmp
+perception/humanoid_ball_chase/assets/.trt-timing.cache*
 
 # Packaged model archives
 dist/

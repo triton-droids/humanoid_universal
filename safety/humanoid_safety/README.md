@@ -23,7 +23,7 @@ source install/setup.bash
 ```
 
 The advisory self-collision monitor has its own launch file,
-`self_collision.launch.py`; see [docs/self_collision_monitor.md](../../docs/self_collision_monitor.md).
+`self_collision.launch.py`; see [docs/self_collision_monitor.md](https://github.com/triton-droids/embedded/blob/real-port-from-sim/docs/self_collision_monitor.md).
 It publishes warnings only and is never part of the latched supervisor.
 
 ## ROS network / domain
@@ -385,7 +385,7 @@ it does not hold the robot upright. Disable is allowed without live feedback or
 a released estop and may interrupt active actions. Completion requires fresh
 state confirmation, otherwise the UI reports unverified physical state. Home,
 zero, safety stops and explicit Disable end idle enable ownership.
-See [CAN audit](../../hardware/docs/can_protocol_audit.md) for protocol profiles and limits.
+See [CAN audit](https://github.com/triton-droids/embedded/blob/real-port-from-sim/hardware/docs/can_protocol_audit.md) for protocol profiles and limits.
 
 ### Diagnostic transport
 

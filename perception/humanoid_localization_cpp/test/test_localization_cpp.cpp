@@ -1,4 +1,5 @@
 #include <cmath>
+#include <fstream>
 #include <limits>
 #include <optional>
 #include <string>
@@ -109,6 +110,9 @@ TEST(ComputeVioTf, SelectsLoopFreeRep105Edge)
 
 TEST(UrdfLegKinematics, MatchesExactUrdfSoleCenters)
 {
+  if (!std::ifstream(TEST_URDF_PATH)) {
+    GTEST_SKIP() << "humanoid_leg_description is not in this checkout";
+  }
   const hlc::UrdfLegKinematics kinematics(TEST_URDF_PATH);
   ASSERT_EQ(kinematics.joint_names().size(), 10U);
   EXPECT_EQ(kinematics.joint_names()[0], "left_hip1_joint");
@@ -136,6 +140,9 @@ TEST(UrdfLegKinematics, MatchesExactUrdfSoleCenters)
 
 TEST(LegOdometry, AnchorsStandingPoseAndHandlesStanceSwitches)
 {
+  if (!std::ifstream(TEST_URDF_PATH)) {
+    GTEST_SKIP() << "humanoid_leg_description is not in this checkout";
+  }
   const hlc::UrdfLegKinematics kinematics(TEST_URDF_PATH);
   hlc::LegOdometry odom(kinematics, "positive_y", hlc::identity3(), 0.01);
   const std::vector<double> zero_joints(10, 0.0);
