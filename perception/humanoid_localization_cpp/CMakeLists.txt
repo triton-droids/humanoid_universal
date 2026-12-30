@@ -57,8 +57,13 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_localization_cpp test/test_localization_cpp.cpp)
   target_link_libraries(test_localization_cpp humanoid_localization_core)
-  target_compile_definitions(test_localization_cpp PRIVATE
-    TEST_URDF_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../description/humanoid_leg_description/urdf/human_offset_corrected.urdf")
+  # The Triton URDF is in the repository that mounts this one as a submodule.
+  set(_urdf description/humanoid_leg_description/urdf/human_offset_corrected.urdf)
+  set(_urdf_path "${CMAKE_CURRENT_SOURCE_DIR}/../../${_urdf}")
+  if(NOT EXISTS "${_urdf_path}")
+    set(_urdf_path "${CMAKE_CURRENT_SOURCE_DIR}/../../../${_urdf}")
+  endif()
+  target_compile_definitions(test_localization_cpp PRIVATE TEST_URDF_PATH="${_urdf_path}")
 endif()
 
 ament_export_targets(export_humanoid_localization_core HAS_LIBRARY_TARGET)
