@@ -10,6 +10,8 @@ from geometry_msgs.msg import TransformStamped
 from sensor_msgs.msg import CameraInfo
 from humanoid_ball_chase.vision_node import BallChaseVision
 from rclpy._rclpy_pybind11 import RCLError
+from rclpy.duration import Duration
+from rclpy.time import Time
 from unittest.mock import Mock
 from itertools import chain, repeat
 
@@ -194,6 +196,59 @@ def test_world_model_confirms_then_coasts_through_misses(wm_node):
     t=n._tracker.kf.t+5.0
     assert n._tracker.peek(t).status==3
     assert n._world_command(n._tracker.peek(t),t)[:2]==(0.0,0.0)
+
+
+@pytest.mark.parametrize('step_s', [1478.0, -1478.0])
+@pytest.mark.parametrize('read_error_s', [0.0, 1e-4, -1e-4])
+def test_ball_is_found_again_after_the_system_clock_is_set(wm_node, step_s, read_error_s):
+    """The K1's camera goes on stamping images with the old time after the clock was set."""
+    from humanoid_ball_chase.clock_step import ClockStep
+    n = wm_node
+    # The clock as it was before being set to the present time. The two clocks are not read at the
+    # same instant, so the step is measured with a small error.
+    shift = [-step_s - read_error_s]
+    n._clock_step = ClockStep(lambda: time.time() + shift[0], time.monotonic)
+
+    def camera_frame(behind_s):
+        msgs = frame(n)
+        stamp = msgs[0].header.stamp
+        # As on the robot, there are transforms from before and after the image.
+        camera = n._tf_buffer.lookup_transform('base_link', msgs[0].header.frame_id, stamp)
+        for offset_s in (-0.005, 0.005):
+            camera.header.stamp = (Time.from_msg(stamp) + Duration(seconds=offset_s)).to_msg()
+            n._tf_buffer.set_transform(camera, 'test')
+        stamp.sec -= int(behind_s)
+        for msg in msgs:
+            msg.header.stamp = stamp
+        return msgs
+
+    n._control_tick()
+    n._process_frame(*camera_frame(0))
+    assert n._valid
+    n._process_frame(*camera_frame(step_s))  # Old for no known reason.
+    assert not n._valid
+    n._process_frame(*camera_frame(0))
+    assert n._valid
+
+    # A transform with the old time; after a backward step it is newer than all that follow.
+    old = n._tf_buffer.lookup_transform('base_link', 'camera_color_optical_frame', Time())
+    old.header.stamp = (n.get_clock().now() - Duration(seconds=step_s)).to_msg()
+    n._tf_buffer.set_transform(old, 'test')
+    shift[0] = 0.0
+    n._control_tick()
+    assert not n._valid and n._reason == 'system_clock_set'
+    for _ in range(5):  # The camera has not followed yet.
+        time.sleep(1/6)
+        n._process_frame(*camera_frame(step_s))
+        assert n._valid, n._reason
+    assert n._tracker.status == 1
+    n._control_tick()
+    assert n._valid and 0.0 <= n.get_clock().now().nanoseconds*1e-9 - n._target.stamp_sec < 0.35
+
+    n._process_frame(*camera_frame(0))       # Now it has.
+    assert n._valid
+    n._process_frame(*camera_frame(step_s))  # So the old time is old again.
+    assert not n._valid
 
 
 @pytest.mark.parametrize('fixture', ['node', 'wm_node'])
