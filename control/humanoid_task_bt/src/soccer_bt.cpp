@@ -324,6 +324,7 @@ std::string SoccerBehaviorTree::exportTreeSnapshotJson(double tick_us) const
     {"ball_state", obs.ball_state},
     {"ball_base_xy", optPoint(obs.ball_base_xy)},
     {"ball_speed", finiteOrNull(obs.ball_speed)},
+    {"ball_closing_speed", finiteOrNull(obs.ball_closing_speed)},
     {"ball_pos_std", finiteOrNull(obs.ball_pos_std)},
     {"goal_base_xy", optPoint(obs.goal_base_xy)},
     {"standing", obs.standing},

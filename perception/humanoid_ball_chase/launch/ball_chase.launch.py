@@ -395,12 +395,14 @@ def _build_vision_actions(context, vision_params):
                 params_path = str(Path(share) / 'config' / params)
             else:
                 params_path = params
-            return [IncludeLaunchDescription(
+            # Scoped: an include's arguments stay set after it, and enable_gaze_tracking=false
+            # would keep _build_platform_interface_actions from starting gaze_tracker_node.
+            return [GroupAction([IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(str(Path(share) / 'launch' / 'k1_vision.launch.py')),
                 launch_arguments={
                     'params_file': params_path,
                     'enable_gaze_tracking': 'false',
-                }.items())]
+                }.items())])]
 
     remappings = []
     if IfCondition(LaunchConfiguration('use_bt')).evaluate(context):
@@ -506,6 +508,7 @@ def generate_launch_description():
         ('enable_leg_odometry', 'true'), ('enable_pitch_tracking', 'true'),
         ('shoot', 'false'), ('shoot_goal_frame', 'world'),
         ('shoot_goal_x_m', '0.35'), ('shoot_goal_y_m', '1.8'), ('kick', 'false'), ('kick_walk_in', 'false'),
+        ('walk_in_rolling_distance_m', '0.0'),
         ('vision_params_file', ''), ('enable_game_compliance', 'false'),
         ('vision_target_timeout_s', '1.0'), ('vision_detector', 'football_yolo'),
         ('vision_target_class', '0'), ('vision_device', 'gpu'),
@@ -601,6 +604,9 @@ def generate_launch_description():
                  'kick_enabled': ParameterValue(arg('kick'), value_type=bool),
                  # booster_deploy's kick walks to the ball by itself, for up to 5 s in all.
                  'kick_walk_in': ParameterValue(arg('kick_walk_in'), value_type=bool),
+                 # A ball rolling in is asked for from here; 0: like a still ball, 0.65 m.
+                 'walk_in_rolling_distance_m': ParameterValue(
+                     arg('walk_in_rolling_distance_m'), value_type=float),
                  'kick_cooldown_s': ParameterValue(PythonExpression([
                      "4.0 if '", arg('kick_walk_in'), "'.lower() == 'true' else 1.0"]), value_type=float),
                  'has_goal': ParameterValue(arg('shoot'), value_type=bool),

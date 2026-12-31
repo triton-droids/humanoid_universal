@@ -318,8 +318,12 @@ BT::NodeStatus CanAttemptKick::tick()
     const auto [dist, bearing] = ballDistBearing(*obs.ball_base_xy);
     ctx_->last_ball_bearing_rad = bearing;
     ctx_->kick_ball.reset();
+    const bool rolling_in = obs.ball_closing_speed >= cfg.walk_in_rolling_speed;
+    const double max_dist = rolling_in
+        ? std::max(cfg.walk_in_distance_m, cfg.walk_in_rolling_distance_m)
+        : cfg.walk_in_distance_m;
     const char* why = obs.ball_pos_std > cfg.walk_in_pos_std ? "ball_uncertain"
-        : dist > cfg.walk_in_distance_m ? "outside_kick_zone"
+        : dist > max_dist ? "outside_kick_zone"
         : std::abs(bearing) > cfg.walk_in_bearing_rad ? "ball_not_ahead" : nullptr;
     if (why != nullptr) {
       ctx_->blockKick(why);

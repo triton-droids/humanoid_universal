@@ -161,6 +161,13 @@ def test_k1_rl_soccer_kicks_with_booster_deploy_only():
     # The adapter may not touch the legs: deploy.py drives them in Custom mode.
     assert args['booster_head_only'] == args['enable_safety'] == args['use_bt'] == 'true'
     assert args['kick'] == args['kick_walk_in'] == 'true'
+    # Inside booster_deploy's rolling_trigger_distance (1.2 m), or it drops the request.
+    assert args['walk_in_rolling_distance_m'] == '1.15'
+    # YOLO26n by name: "auto" falls back to the old model when its workspace is not sourced.
+    assert args['vision_package'] == 'booster_k1_vision'
+    assert args['vision_params_file'] == 'k1_vision_lab_int8.yaml'
+    # The gaze must use the intrinsics of the image that model sees (rectified, not raw).
+    assert args['gaze_camera_info_topic'] == '/boostercamera/head/rgb/camera_info'
     for name in ('booster_k1_first_boot', 'booster_k1_head_only', 'booster_k1_real', 'soccer_real'):
         assert resolve_profile(name, DEFAULT_JSON).args.get('kick_walk_in', 'false') == 'false', name
 

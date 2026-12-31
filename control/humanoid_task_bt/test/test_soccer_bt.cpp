@@ -329,6 +329,45 @@ TEST(SoccerBT, WalkInKickNeedsOnlyANearBallAhead)
   EXPECT_DOUBLE_EQ(next.vx, 0.0);
 }
 
+TEST(SoccerBT, WalkInKickAsksEarlierForABallRollingIn)
+{
+  Observation obs;
+  obs.now = 1.0;
+  obs.robot_mode = "walk";
+  obs.ball_state = "tracking";
+  obs.ball_base_xy = Point2D{1.1, 0.1};
+  obs.ball_pos_std = 0.6;
+  obs.ball_speed = obs.ball_closing_speed = 0.5;
+
+  SoccerBTConfig cfg;
+  cfg.kick_walk_in = true;
+  const auto result = [&cfg](const Observation& o) {
+    SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+    return bt.tick(o).kick_foot.empty() ? bt.kickBlock() : std::string("kicked");
+  };
+  EXPECT_EQ(result(obs), "outside_kick_zone");  // off by default
+  cfg.walk_in_rolling_distance_m = 1.15;
+  EXPECT_EQ(result(obs), "kicked");
+
+  Observation o = obs;
+  o.ball_closing_speed = 0.2;  // still, or noise
+  EXPECT_EQ(result(o), "outside_kick_zone");
+  o.ball_closing_speed = -0.5;  // rolling away
+  EXPECT_EQ(result(o), "outside_kick_zone");
+  o = obs;
+  o.ball_base_xy = Point2D{1.3, 0.0};
+  EXPECT_EQ(result(o), "outside_kick_zone");
+  o.ball_base_xy = Point2D{0.9, 0.5};
+  EXPECT_EQ(result(o), "ball_not_ahead");
+  o = obs;
+  o.ball_pos_std = 1.0;
+  EXPECT_EQ(result(o), "ball_uncertain");
+  o = obs;
+  o.ball_base_xy = Point2D{0.6, 0.0};
+  o.ball_closing_speed = 0.0;  // the still ball is asked for as before
+  EXPECT_EQ(result(o), "kicked");
+}
+
 TEST(SoccerBT, SafetyPreemptsAllStatesAndClearsMemory)
 {
   SoccerBTConfig cfg;

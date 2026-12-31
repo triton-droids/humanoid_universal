@@ -296,7 +296,11 @@
       "extends": "booster_k1_head_only",
       "args": {
         "kick": true,
-        "kick_walk_in": true
+        "kick_walk_in": true,
+        "walk_in_rolling_distance_m": 1.15,
+        "vision_package": "booster_k1_vision",
+        "vision_params_file": "k1_vision_lab_int8.yaml",
+        "gaze_camera_info_topic": "/boostercamera/head/rgb/camera_info"
       }
     },
     "booster_k1_real": {

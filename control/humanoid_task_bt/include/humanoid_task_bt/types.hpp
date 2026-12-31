@@ -70,6 +70,13 @@ struct SoccerBTConfig
   double walk_in_distance_m{0.65};
   double walk_in_bearing_rad{0.30};
   double walk_in_pos_std{0.9};
+  // A ball rolling to the robot at walk_in_rolling_speed (m/s) or faster is asked for from
+  // walk_in_rolling_distance_m, because the kick takes 1.0-1.4 s to reach it. 0 = off. The kick
+  // policy must accept that distance too (booster_deploy: rolling_trigger_distance).
+  double walk_in_rolling_distance_m{0.0};
+  // Above the policy's own 0.3 m/s, so that the next status does not make it drop the request.
+  // Walking to a still ball, the tracker reported up to 0.26 m/s (K1, 2026-12-31).
+  double walk_in_rolling_speed{0.35};
 
   // Dribble state thresholds
   bool dribble_enabled{true};
@@ -110,6 +117,7 @@ struct Observation
   std::string ball_state{"lost"};       // none | tentative | tracking | coasting | lost
   std::optional<Point2D> ball_base_xy;
   double ball_speed{0.0};
+  double ball_closing_speed{0.0};       // m/s toward the robot, the robot's own motion left out
   double ball_pos_std{std::numeric_limits<double>::infinity()};
   std::optional<Point2D> goal_base_xy;
   bool standing{false};

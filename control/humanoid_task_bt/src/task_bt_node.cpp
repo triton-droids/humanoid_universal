@@ -83,6 +83,10 @@ public:
     cfg.walk_in_bearing_rad =
         declare_parameter<double>("walk_in_bearing_rad", cfg.walk_in_bearing_rad);
     cfg.walk_in_pos_std = declare_parameter<double>("walk_in_pos_std", cfg.walk_in_pos_std);
+    cfg.walk_in_rolling_distance_m =
+        declare_parameter<double>("walk_in_rolling_distance_m", cfg.walk_in_rolling_distance_m);
+    cfg.walk_in_rolling_speed =
+        declare_parameter<double>("walk_in_rolling_speed", cfg.walk_in_rolling_speed);
     cfg.shoot_range_m = declare_parameter<double>("shoot_range_m", cfg.shoot_range_m);
     cfg.dribble_enter_m = declare_parameter<double>("dribble_enter_m", cfg.dribble_enter_m);
     cfg.dribble_exit_m = declare_parameter<double>("dribble_exit_m", cfg.dribble_exit_m);
@@ -304,6 +308,22 @@ private:
     } else {
       ball_speed_ = 0.0;
     }
+    // Position and velocity on the robot's axes; the velocity is the ball's over the ground.
+    ball_closing_speed_ = 0.0;
+    const auto pair = [&wm](const char* key) -> std::optional<Point2D> {
+      if (!wm.contains(key) || !wm[key].is_array() || wm[key].size() < 2 ||
+          !wm[key][0].is_number() || !wm[key][1].is_number()) {
+        return std::nullopt;
+      }
+      return Point2D{wm[key][0].get<double>(), wm[key][1].get<double>()};
+    };
+    const auto pos = pair("position_robot");
+    const auto vel = pair("velocity_robot");
+    if (pos && vel) {
+      const double dist = std::hypot(pos->x, pos->y);
+      const double closing = -(pos->x * vel->x + pos->y * vel->y) / std::max(dist, 1e-6);
+      ball_closing_speed_ = std::isfinite(closing) ? closing : 0.0;
+    }
     if (wm.contains("position_std_m") && wm["position_std_m"].is_number()) {
       ball_pos_std_ = wm["position_std_m"].get<double>();
     } else {
@@ -399,6 +419,7 @@ private:
       obs.ball_base_xy = transformToBase(ball_frame_, *ball_world_xy_);
       obs.ball_state = obs.ball_base_xy.has_value() ? ball_state_ : "lost";
       obs.ball_speed = ball_speed_;
+      obs.ball_closing_speed = ball_closing_speed_;
       obs.ball_pos_std = ball_pos_std_;
     } else {
       obs.ball_state = "lost";
@@ -575,6 +596,7 @@ private:
   std::string ball_frame_{"odom"};
   std::optional<Point2D> ball_world_xy_;
   double ball_speed_{0.0};
+  double ball_closing_speed_{0.0};
   double ball_pos_std_{std::numeric_limits<double>::infinity()};
   std::optional<double> last_ball_rx_;
 
