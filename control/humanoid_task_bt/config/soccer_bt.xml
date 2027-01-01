@@ -52,6 +52,14 @@
         </ReactiveFallback>
       </ReactiveSequence>
 
+      <!-- Pass mode (off by default): between passes, back to the spot and wait for the ball -->
+      <ReactiveSequence name="PassWithPerson">
+        <IsPassMode/>
+        <HoldPassSpot vx="{out_vx}" wz="{out_wz}" track_ball="{out_track_ball}"
+                      has_head_yaw="{out_has_head_yaw}" head_yaw="{out_head_yaw}"
+                      high_level="{high_level}" active_node="{active_node}"/>
+      </ReactiveSequence>
+
       <!-- 3. Dribble state: push ball toward goal/forward inside close control zone -->
       <ReactiveSequence name="DribbleBall">
         <CanDribble/>
@@ -128,6 +136,16 @@
       <output_port name="vx" type="double"/>
       <output_port name="wz" type="double"/>
     </Action>
+    <Action ID="HoldPassSpot">
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="has_head_yaw" type="bool"/>
+      <output_port name="head_yaw" type="double"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="track_ball" type="bool"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
+    <Condition ID="IsPassMode"/>
     <Condition ID="InKickWindow">
       <output_port name="foot" type="std::string"/>
     </Condition>

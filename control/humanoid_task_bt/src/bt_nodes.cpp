@@ -70,6 +70,11 @@ FootErrors computeFootErrors(RuntimeContext& ctx)
   };
 }
 
+double normalizeAngle(double a)
+{
+  return std::atan2(std::sin(a), std::cos(a));
+}
+
 double goalHeadingError(const Observation& obs)
 {
   if (!obs.goal_base_xy.has_value() || !obs.goal_base_xy->isFinite() ||
@@ -78,6 +83,30 @@ double goalHeadingError(const Observation& obs)
   }
   return std::atan2(obs.goal_base_xy->y - obs.ball_base_xy->y,
                     obs.goal_base_xy->x - obs.ball_base_xy->x);
+}
+
+// Why the robot may not kick in pass mode; nullptr if it may.
+const char* passBlock(const RuntimeContext& ctx)
+{
+  const auto& cfg = ctx.cfg;
+  const auto& obs = ctx.obs;
+  if (!obs.spot_base_xy.has_value() || !obs.spot_base_xy->isFinite() ||
+      !obs.person_base_xy.has_value() || !obs.person_base_xy->isFinite()) {
+    return "pass_spot_not_marked";
+  }
+  if (std::hypot(obs.spot_base_xy->x, obs.spot_base_xy->y) > cfg.pass_max_spot_m) {
+    return "too_far_from_pass_spot";
+  }
+  if (std::hypot(obs.person_base_xy->x, obs.person_base_xy->y) < cfg.pass_min_person_m) {
+    return "person_too_close";
+  }
+  return nullptr;
+}
+
+double passDirection(const Observation& obs)
+{
+  return std::atan2(obs.person_base_xy->y - obs.ball_base_xy->y,
+                    obs.person_base_xy->x - obs.ball_base_xy->x);
 }
 
 }  // namespace
@@ -108,6 +137,8 @@ void registerSoccerNodes(BT::BehaviorTreeFactory& factory,
   factory.registerNodeType<HasBallTrack>("HasBallTrack", ctx);
   factory.registerNodeType<AimHeadAtBall>("AimHeadAtBall", ctx);
   factory.registerNodeType<WalkTowardBall>("WalkTowardBall", ctx);
+  factory.registerNodeType<IsPassMode>("IsPassMode", ctx);
+  factory.registerNodeType<HoldPassSpot>("HoldPassSpot", ctx);
 
   factory.registerNodeType<SweepHeadLastKnown>("SweepHeadLastKnown", ctx);
   factory.registerNodeType<TurnInPlaceSearch>("TurnInPlaceSearch", ctx);
@@ -314,6 +345,19 @@ BT::NodeStatus CanAttemptKick::tick()
     ctx_->blockKick(cfg.kick_enabled ? "ball_not_tracked" : "kick_disabled");
     return BT::NodeStatus::FAILURE;
   }
+  if (cfg.pass_mode) {
+    const char* why = passBlock(*ctx_);
+    if (why == nullptr && std::hypot(obs.spot_base_xy->x, obs.spot_base_xy->y) > cfg.pass_kick_spot_m) {
+      why = "off_the_pass_spot";
+    }
+    if (why != nullptr) {
+      ctx_->hysteresis["kick_zone"] = false;
+      ctx_->kick_ball.reset();
+      ctx_->standing_since.reset();
+      ctx_->blockKick(why);
+      return BT::NodeStatus::FAILURE;
+    }
+  }
   if (cfg.kick_walk_in) {
     const auto [dist, bearing] = ballDistBearing(*obs.ball_base_xy);
     ctx_->last_ball_bearing_rad = bearing;
@@ -324,7 +368,9 @@ BT::NodeStatus CanAttemptKick::tick()
         : cfg.walk_in_distance_m;
     const char* why = obs.ball_pos_std > cfg.walk_in_pos_std ? "ball_uncertain"
         : dist > max_dist ? "outside_kick_zone"
-        : std::abs(bearing) > cfg.walk_in_bearing_rad ? "ball_not_ahead" : nullptr;
+        : std::abs(bearing) > cfg.walk_in_bearing_rad ? "ball_not_ahead"
+        : cfg.pass_mode && std::abs(passDirection(obs)) > cfg.pass_kick_rad ? "person_not_ahead"
+        : nullptr;
     if (why != nullptr) {
       ctx_->blockKick(why);
       return BT::NodeStatus::FAILURE;
@@ -516,6 +562,9 @@ BT::NodeStatus SendKickRequest::tick()
   setOutput("wz", 0.0);
   setOutput("track_ball", true);
   setOutput("kick_foot", foot);
+  if (ctx_->cfg.pass_mode) {
+    ctx_->pass_direction = passDirection(ctx_->obs);
+  }
   setOutput("high_level", std::string("kick"));
   setOutput("active_node", name());
   return BT::NodeStatus::SUCCESS;
@@ -627,7 +676,7 @@ BT::NodeStatus CanDribble::tick()
 {
   const auto& cfg = ctx_->cfg;
   const auto& obs = ctx_->obs;
-  if (!cfg.dribble_enabled || !validBall(obs)) {
+  if (cfg.pass_mode || !cfg.dribble_enabled || !validBall(obs)) {
     ctx_->hysteresis["dribble_zone"] = false;
     return BT::NodeStatus::FAILURE;
   }
@@ -717,6 +766,94 @@ BT::PortsList AimHeadAtBall::providedPorts()
 BT::NodeStatus AimHeadAtBall::tick()
 {
   setOutput("track_ball", true);
+  return BT::NodeStatus::SUCCESS;
+}
+
+IsPassMode::IsPassMode(const std::string& name, const BT::NodeConfig& config,
+                       std::shared_ptr<RuntimeContext> ctx)
+: BT::ConditionNode(name, config), ctx_(std::move(ctx))
+{}
+
+BT::PortsList IsPassMode::providedPorts()
+{
+  return {};
+}
+
+BT::NodeStatus IsPassMode::tick()
+{
+  return ctx_->cfg.pass_mode ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
+}
+
+HoldPassSpot::HoldPassSpot(const std::string& name, const BT::NodeConfig& config,
+                           std::shared_ptr<RuntimeContext> ctx)
+: BT::SyncActionNode(name, config), ctx_(std::move(ctx))
+{}
+
+BT::PortsList HoldPassSpot::providedPorts()
+{
+  return {
+    BT::OutputPort<double>("vx"),
+    BT::OutputPort<double>("wz"),
+    BT::OutputPort<bool>("track_ball"),
+    BT::OutputPort<bool>("has_head_yaw"),
+    BT::OutputPort<double>("head_yaw"),
+    BT::OutputPort<std::string>("high_level"),
+    BT::OutputPort<std::string>("active_node")
+  };
+}
+
+// Between passes: back to the spot, facing the ball or the person, never after the ball.
+BT::NodeStatus HoldPassSpot::tick()
+{
+  const auto& cfg = ctx_->cfg;
+  const auto& obs = ctx_->obs;
+  const bool ball = validBall(obs);
+  double vx = 0.0;
+  double wz = 0.0;
+  const char* why = passBlock(*ctx_);
+  const bool too_close = why != nullptr && std::string(why) == "person_too_close";
+  if (why == nullptr || too_close) {
+    const Point2D spot = *obs.spot_base_xy;
+    const double off = std::hypot(spot.x, spot.y);
+    const double person = std::atan2(obs.person_base_xy->y, obs.person_base_xy->x);
+    double face = person;
+    bool fetch = false;
+    bool rolling_in = false;
+    if (ball) {
+      const auto [dist, bearing] = ballDistBearing(*obs.ball_base_xy);
+      ctx_->last_ball_bearing_rad = bearing;
+      rolling_in = obs.ball_closing_speed >= cfg.walk_in_rolling_speed;
+      const double from_spot =
+          std::hypot(obs.ball_base_xy->x - spot.x, obs.ball_base_xy->y - spot.y);
+      fetch = !rolling_in && obs.ball_state == "tracking" && from_spot <= cfg.pass_reach_m;
+      face = person + clampVal(normalizeAngle(bearing - person), -cfg.pass_face_rad, cfg.pass_face_rad);
+      if (fetch && std::abs(bearing) <= cfg.chase_heading_gate_rad) {
+        vx = clampVal(dist * 0.8, 0.0, cfg.chase_max_speed);
+      }
+    }
+    const bool back = !ctx_->band("pass_at_spot", off, cfg.pass_spot_enter_m, cfg.pass_spot_exit_m);
+    if (!fetch && !rolling_in && back) {
+      // It walks only along its own axis: turn a little, so that the axis leads over the spot.
+      if (spot.x < 0.0 && off > cfg.pass_spot_exit_m) {
+        const double axis = std::atan2(-spot.y, -spot.x);
+        face = person + clampVal(normalizeAngle(axis - person), -cfg.pass_face_rad, cfg.pass_face_rad);
+      }
+      vx = clampVal(0.8 * spot.x, -cfg.pass_back_speed, cfg.pass_back_speed);
+    }
+    if (too_close) {
+      vx = std::min(vx, 0.0);
+    }
+    wz = clampVal(1.5 * normalizeAngle(face), -cfg.chase_max_wz, cfg.chase_max_wz);
+  }
+  if (!ball) {  // look at the person, who has the ball
+    setOutput("has_head_yaw", true);
+    setOutput("head_yaw", 0.0);
+  }
+  setOutput("vx", vx);
+  setOutput("wz", wz);
+  setOutput("track_ball", ball);
+  setOutput("high_level", std::string("pass"));
+  setOutput("active_node", name());
   return BT::NodeStatus::SUCCESS;
 }
 

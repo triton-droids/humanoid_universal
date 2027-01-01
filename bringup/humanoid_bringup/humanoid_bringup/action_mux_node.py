@@ -77,6 +77,20 @@ def map_kick_string(raw: str) -> tuple[int, int]:
     return HighLevelAction.KICK_NONE, HighLevelAction.FOOT_AUTO
 
 
+def parse_pass(raw: str) -> tuple[float, float] | None:
+    """(direction rad, ball speed m/s) of a /walk/kick 'pass:<rad>:<m/s>'; None if it is not one."""
+    parts = raw.strip().lower().split(':')
+    if len(parts) != 3 or parts[0] != 'pass':
+        return None
+    try:
+        direction, speed = float(parts[1]), float(parts[2])
+    except ValueError:
+        return None
+    if not (math.isfinite(direction) and math.isfinite(speed)) or abs(direction) > math.pi or speed < 0.0:
+        return None
+    return direction, speed
+
+
 FALL_CHECK = 'humanoid_safety/fall_detection'
 
 
@@ -230,6 +244,7 @@ class ActionMuxNode(Node):
         self._pending_kick_type: int = HighLevelAction.KICK_NONE
         self._pending_kick_foot: int = HighLevelAction.FOOT_AUTO
         self._pending_kick_rx_ns: int = 0
+        self._pending_kick_aim: tuple[float, float] = (0.0, 0.0)  # direction (rad), ball speed (m/s)
         self._pending_mode_req: int = HighLevelAction.MODE_NONE
         self._pending_mode_rx_ns: int = 0
 
@@ -325,8 +340,10 @@ class ActionMuxNode(Node):
     def _on_kick(self, msg: String) -> None:
         if self._is_estopped():
             return
-        kick_type, kick_foot = map_kick_string(msg.data)
+        aim = parse_pass(msg.data)
+        kick_type, kick_foot = map_kick_string('pass' if aim is not None else msg.data)
         if kick_type != HighLevelAction.KICK_NONE:
+            self._pending_kick_aim = aim or (0.0, 0.0)
             self._pending_kick_type = kick_type
             self._pending_kick_foot = kick_foot
             self._pending_kick_rx_ns = self._now_ns()
@@ -344,6 +361,7 @@ class ActionMuxNode(Node):
             self._pending_mode_req = mode_req
             self._pending_mode_rx_ns = now_ns
         if kick_type != HighLevelAction.KICK_NONE:
+            self._pending_kick_aim = (0.0, 0.0)
             self._pending_kick_type = kick_type
             self._pending_kick_foot = kick_foot
             self._pending_kick_rx_ns = now_ns
@@ -440,6 +458,8 @@ class ActionMuxNode(Node):
         ):
             action.kick_type = self._pending_kick_type
             action.kick_foot = self._pending_kick_foot
+            action.kick_direction_rad, action.kick_ball_speed_m_s = self._pending_kick_aim
+        self._pending_kick_aim = (0.0, 0.0)
         self._pending_kick_type = HighLevelAction.KICK_NONE
         self._pending_kick_foot = HighLevelAction.FOOT_AUTO
 

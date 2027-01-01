@@ -509,6 +509,7 @@ def generate_launch_description():
         ('shoot', 'false'), ('shoot_goal_frame', 'world'),
         ('shoot_goal_x_m', '0.35'), ('shoot_goal_y_m', '1.8'), ('kick', 'false'), ('kick_walk_in', 'false'),
         ('walk_in_rolling_distance_m', '0.0'),
+        ('pass_mode', 'false'), ('pass_person_m', '3.0'),
         ('vision_params_file', ''), ('enable_game_compliance', 'false'),
         ('vision_target_timeout_s', '1.0'), ('vision_detector', 'football_yolo'),
         ('vision_target_class', '0'), ('vision_device', 'gpu'),
@@ -607,8 +608,13 @@ def generate_launch_description():
                  # A ball rolling in is asked for from here; 0: like a still ball, 0.65 m.
                  'walk_in_rolling_distance_m': ParameterValue(
                      arg('walk_in_rolling_distance_m'), value_type=float),
+                 # Pass back and forth with a person (std_srvs/Trigger /task_bt/mark_pass_spot marks both).
+                 'pass_mode': ParameterValue(arg('pass_mode'), value_type=bool),
+                 'pass_person_m': ParameterValue(arg('pass_person_m'), value_type=float),
                  'kick_cooldown_s': ParameterValue(PythonExpression([
-                     "4.0 if '", arg('kick_walk_in'), "'.lower() == 'true' else 1.0"]), value_type=float),
+                     # Passing: the kick is over 2.2 s after the request, and then it has to walk back.
+                     "4.0 if '", arg('kick_walk_in'), "'.lower() == 'true' and '", arg('pass_mode'),
+                     "'.lower() != 'true' else 1.0"]), value_type=float),
                  'has_goal': ParameterValue(arg('shoot'), value_type=bool),
                  'goal_frame': ParameterValue(arg('shoot_goal_frame'), value_type=str),
                  'goal_x_m': ParameterValue(arg('shoot_goal_x_m'), value_type=float),

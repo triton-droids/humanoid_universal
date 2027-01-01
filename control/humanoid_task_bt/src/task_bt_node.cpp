@@ -90,6 +90,10 @@ public:
     cfg.shoot_range_m = declare_parameter<double>("shoot_range_m", cfg.shoot_range_m);
     cfg.dribble_enter_m = declare_parameter<double>("dribble_enter_m", cfg.dribble_enter_m);
     cfg.dribble_exit_m = declare_parameter<double>("dribble_exit_m", cfg.dribble_exit_m);
+    cfg.pass_mode = declare_parameter<bool>("pass_mode", cfg.pass_mode);
+    cfg.pass_min_person_m = declare_parameter<double>("pass_min_person_m", cfg.pass_min_person_m);
+    pass_ball_speed_ = declare_parameter<double>("pass_ball_speed", pass_ball_speed_);
+    pass_person_m_ = declare_parameter<double>("pass_person_m", 3.0);
     cfg.dribble_speed = declare_parameter<double>("dribble_speed", cfg.dribble_speed);
     cfg.chase_max_speed = declare_parameter<double>("chase_max_speed", cfg.chase_max_speed);
     cfg.search_sweep_s = declare_parameter<double>("search_sweep_s", cfg.search_sweep_s);
@@ -191,6 +195,19 @@ public:
           onReloadTree(*res);
         });
 
+    if (cfg.pass_mode) {
+      if (publish_mode_requests_ || !publish_walk_kick_) {
+        RCLCPP_WARN(get_logger(), "pass_mode aims only through %s (publish_walk_kick, no mode requests)",
+                    walk_kick_topic_.c_str());
+      }
+      mark_srv_ = create_service<std_srvs::srv::Trigger>(
+          "/task_bt/mark_pass_spot",
+          [this](const std::shared_ptr<std_srvs::srv::Trigger::Request>,
+                 std::shared_ptr<std_srvs::srv::Trigger::Response> res) {
+            onMarkPassSpot(*res);
+          });
+    }
+
     const double tick_hz = std::max(1.0, get_parameter("tick_hz").as_double());
     // The steady clock, except in simulated time: the system clock may jump, and a ROS-time
     // timer stands still after it was set back.
@@ -234,6 +251,31 @@ private:
       res.message = err.empty() ? std::string("reload failed") : err;
       RCLCPP_WARN(get_logger(), "tree reload rejected, active tree kept: %s",
                   res.message.c_str());
+    }
+  }
+
+  // Play from here, with the person pass_person_m straight ahead.
+  void onMarkPassSpot(std_srvs::srv::Trigger::Response& res)
+  {
+    try {
+      const auto tf = tf_buffer_->lookupTransform(ball_frame_, base_frame_, tf2::TimePointZero);
+      const double age = (get_clock()->now() - rclcpp::Time(tf.header.stamp)).seconds();
+      const auto& p = tf.transform.translation;
+      const auto& q = tf.transform.rotation;
+      const double yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+      if (!std::isfinite(p.x + p.y + yaw) || std::abs(age) > 1.0) {
+        throw tf2::ExtrapolationException("the robot's position is " + std::to_string(age) + " s old");
+      }
+      pass_frame_ = ball_frame_;
+      pass_spot_ = Point2D{p.x, p.y};
+      pass_person_ = Point2D{p.x + pass_person_m_ * std::cos(yaw), p.y + pass_person_m_ * std::sin(yaw)};
+      res.success = true;
+      res.message = "playing from here; the person is " + std::to_string(pass_person_m_) + " m straight ahead";
+      RCLCPP_INFO(get_logger(), "%s", res.message.c_str());
+    } catch (const tf2::TransformException& e) {
+      res.success = false;
+      res.message = std::string("not marked: ") + e.what();
+      RCLCPP_WARN(get_logger(), "%s", res.message.c_str());
     }
   }
 
@@ -431,6 +473,11 @@ private:
           Point2D{goal_world_->point.x, goal_world_->point.y});
     }
 
+    if (pass_spot_.has_value()) {
+      obs.spot_base_xy = transformToBase(pass_frame_, *pass_spot_);
+      obs.person_base_xy = transformToBase(pass_frame_, *pass_person_);
+    }
+
     if (allow_test_override_ && test_override_.active) {
       // Real latched estop remains fail-closed: override can trigger test estop
       // but never clear a real estop from humanoid_safety.
@@ -481,6 +528,10 @@ private:
     } else if (publish_walk_kick_ && !intent.kick_foot.empty()) {
       std_msgs::msg::String kick_msg;
       kick_msg.data = intent.kick_foot;
+      if (intent.kick_direction_rad.has_value()) {
+        kick_msg.data = "pass:" + std::to_string(*intent.kick_direction_rad) + ":" +
+                        std::to_string(pass_ball_speed_);
+      }
       walk_kick_pub_->publish(kick_msg);
     }
 
@@ -497,6 +548,10 @@ private:
       {"tick_us", tick_us},
       {"kick_block", kick_block}
     };
+    if (pass_spot_.has_value() && obs.spot_base_xy.has_value() && obs.person_base_xy.has_value()) {
+      st["pass"] = {{"spot_m", std::hypot(obs.spot_base_xy->x, obs.spot_base_xy->y)},
+                    {"person_m", std::hypot(obs.person_base_xy->x, obs.person_base_xy->y)}};
+    }
     const nlohmann::json ages = {
       {"mode_age_s", ageOf(last_mode_rx_, now)},
       {"walk_age_s", ageOf(last_walk_rx_, now)},
@@ -581,6 +636,13 @@ private:
   std::string snapshot_topic_;
   TestOverrideState test_override_;
 
+
+  double pass_ball_speed_{1.5};
+  double pass_person_m_{3.0};
+  std::string pass_frame_;
+  std::optional<Point2D> pass_spot_;
+  std::optional<Point2D> pass_person_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr mark_srv_;
 
   std::optional<bool> estop_;
   std::string robot_mode_{"stand"};

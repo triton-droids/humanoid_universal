@@ -23,6 +23,7 @@ from std_msgs.msg import Bool, Float32, String
 from humanoid_bringup.action_mux_node import (
     ActionMuxNode,
     map_kick_string,
+    parse_pass,
     map_mode_request_string,
     ns_to_time,
     tighten_valid_until_ns,
@@ -55,6 +56,9 @@ def test_action_mux_pure_helpers():
     assert map_kick_string('left_foot') == (HighLevelAction.KICK_KICK, HighLevelAction.FOOT_LEFT)
     assert map_kick_string('right_foot') == (HighLevelAction.KICK_KICK, HighLevelAction.FOOT_RIGHT)
     assert map_kick_string('pass') == (HighLevelAction.KICK_PASS, HighLevelAction.FOOT_AUTO)
+    assert parse_pass('pass:-0.25:1.5') == (-0.25, 1.5)
+    for bad in ('pass', 'left_foot', 'pass:x:1', 'pass:nan:1', 'pass:4:1', 'pass:0:-1', 'kick:0:1'):
+        assert parse_pass(bad) is None, bad
     assert map_kick_string('unknown') == (HighLevelAction.KICK_NONE, HighLevelAction.FOOT_AUTO)
 
     assert map_mode_request_string('stand') == (

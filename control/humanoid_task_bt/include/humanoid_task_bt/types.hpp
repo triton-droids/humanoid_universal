@@ -78,6 +78,20 @@ struct SoccerBTConfig
   // Walking to a still ball, the tracker reported up to 0.26 m/s (K1, 2026-12-31).
   double walk_in_rolling_speed{0.35};
 
+  // Passing with a person (off by default). The spot and the person are marked once, standing where
+  // the robot should play from; unmarked, or carried away from the spot, it neither walks nor kicks.
+  // The person is not detected: this is a remembered place, no replacement for the emergency stop.
+  bool pass_mode{false};
+  double pass_min_person_m{1.0};        // nearer than this: no step forward and no kick
+  double pass_max_spot_m{1.5};          // farther from the spot than this: stand still
+  double pass_spot_enter_m{0.12};       // back at the spot
+  double pass_spot_exit_m{0.25};        // drifted off it: walk back
+  double pass_reach_m{0.9};             // fetch a ball that stopped this near the spot
+  double pass_kick_spot_m{0.7};         // farther off the spot: back first, no kick (each walks ~0.5 m)
+  double pass_back_speed{0.2};
+  double pass_face_rad{0.5};            // face the ball, but at most this far off the person
+  double pass_kick_rad{0.8};            // no kick farther off straight ahead than this
+
   // Dribble state thresholds
   bool dribble_enabled{true};
   double dribble_enter_m{0.85};
@@ -120,6 +134,8 @@ struct Observation
   double ball_closing_speed{0.0};       // m/s toward the robot, the robot's own motion left out
   double ball_pos_std{std::numeric_limits<double>::infinity()};
   std::optional<Point2D> goal_base_xy;
+  std::optional<Point2D> spot_base_xy;    // pass mode: where to play from
+  std::optional<Point2D> person_base_xy;  // pass mode: whom to pass to
   bool standing{false};
   std::string walk_kick;                // "" | "requested" | "armed" | "kicking"
   int walk_kicks{0};
@@ -132,7 +148,8 @@ struct Intent
   bool head_track_ball{false};
   std::optional<double> head_yaw_offset_rad;
   std::string kick_foot;                // "" | "left_foot" | "right_foot"
-  std::string high_level_state{"safety"};  // safety | kick | dribble | chase | search
+  std::optional<double> kick_direction_rad;  // from straight ahead; unset: as the kick chooses
+  std::string high_level_state{"safety"};  // safety | kick | pass | dribble | chase | search
   std::string active_node;
 };
 
@@ -151,6 +168,7 @@ struct RuntimeContext
   double last_ball_bearing_rad{0.0};
   std::unordered_map<std::string, bool> hysteresis;
   std::string reject_reason;
+  std::optional<double> pass_direction;  // of the kick asked for on this tick
   // Why the kick branch did not send a kick on this tick (first failing check in
   // tree order); cleared at the start of every tick. Diagnostics only.
   std::string kick_block;

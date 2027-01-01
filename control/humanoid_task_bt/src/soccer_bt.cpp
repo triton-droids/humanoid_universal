@@ -273,6 +273,7 @@ void SoccerBehaviorTree::syncIntentFromBlackboard()
     out.head_yaw_offset_rad = bb->get<double>("out_head_yaw");
   }
   out.kick_foot = bb->get<std::string>("out_kick_foot");
+  out.kick_direction_rad = ctx_->pass_direction;
   out.high_level_state = bb->get<std::string>("high_level");
   out.active_node = bb->get<std::string>("active_node");
   ctx_->intent = out;
@@ -283,6 +284,7 @@ Intent SoccerBehaviorTree::tick(const Observation& obs)
   ctx_->obs = obs;
   ctx_->resetIntent();
   ctx_->kick_block.clear();
+  ctx_->pass_direction.reset();
   syncBlackboardInputs();
   if (status_tracker_) {
     status_tracker_->beginTick();
@@ -327,6 +329,8 @@ std::string SoccerBehaviorTree::exportTreeSnapshotJson(double tick_us) const
     {"ball_closing_speed", finiteOrNull(obs.ball_closing_speed)},
     {"ball_pos_std", finiteOrNull(obs.ball_pos_std)},
     {"goal_base_xy", optPoint(obs.goal_base_xy)},
+    {"spot_base_xy", optPoint(obs.spot_base_xy)},
+    {"person_base_xy", optPoint(obs.person_base_xy)},
     {"standing", obs.standing},
     {"walk_kick", obs.walk_kick},
     {"walk_kicks", obs.walk_kicks},

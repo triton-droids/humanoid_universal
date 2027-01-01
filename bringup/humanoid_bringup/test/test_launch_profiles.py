@@ -163,6 +163,7 @@ def test_k1_rl_soccer_kicks_with_booster_deploy_only():
     assert args['kick'] == args['kick_walk_in'] == 'true'
     # Inside booster_deploy's rolling_trigger_distance (1.2 m), or it drops the request.
     assert args['walk_in_rolling_distance_m'] == '1.15'
+    assert args.get('pass_mode', 'false') == 'false'  # passing with a person is asked for by hand
     # YOLO26n by name: "auto" falls back to the old model when its workspace is not sourced.
     assert args['vision_package'] == 'booster_k1_vision'
     assert args['vision_params_file'] == 'k1_vision_lab_int8.yaml'

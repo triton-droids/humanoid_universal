@@ -248,6 +248,30 @@ private:
   std::shared_ptr<RuntimeContext> ctx_;
 };
 
+class IsPassMode : public BT::ConditionNode
+{
+public:
+  IsPassMode(const std::string& name, const BT::NodeConfig& config,
+             std::shared_ptr<RuntimeContext> ctx);
+  static BT::PortsList providedPorts();
+  BT::NodeStatus tick() override;
+
+private:
+  std::shared_ptr<RuntimeContext> ctx_;
+};
+
+class HoldPassSpot : public BT::SyncActionNode
+{
+public:
+  HoldPassSpot(const std::string& name, const BT::NodeConfig& config,
+               std::shared_ptr<RuntimeContext> ctx);
+  static BT::PortsList providedPorts();
+  BT::NodeStatus tick() override;
+
+private:
+  std::shared_ptr<RuntimeContext> ctx_;
+};
+
 class WalkTowardBall : public BT::SyncActionNode
 {
 public:

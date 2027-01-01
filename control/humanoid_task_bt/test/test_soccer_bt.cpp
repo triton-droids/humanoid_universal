@@ -368,6 +368,107 @@ TEST(SoccerBT, WalkInKickAsksEarlierForABallRollingIn)
   EXPECT_EQ(result(o), "kicked");
 }
 
+TEST(SoccerBT, PassModeKicksAtThePersonAndGoesBackInsteadOfChasing)
+{
+  SoccerBTConfig cfg;
+  cfg.kick_walk_in = true;
+  cfg.walk_in_rolling_distance_m = 1.15;
+  Observation obs;
+  obs.now = 1.0;
+  obs.robot_mode = "walk";
+  obs.ball_state = "tracking";
+  obs.ball_base_xy = Point2D{1.0, 0.0};
+  obs.ball_pos_std = 0.1;
+  obs.ball_speed = obs.ball_closing_speed = 0.6;
+  obs.spot_base_xy = Point2D{0.0, 0.0};
+  obs.person_base_xy = Point2D{2.6, 1.6};
+
+  const auto tick = [&cfg](const Observation& o) {
+    SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+    return bt.tick(o);
+  };
+  EXPECT_FALSE(tick(obs).kick_foot.empty());  // off by default: as before, with no direction
+  EXPECT_FALSE(tick(obs).kick_direction_rad.has_value());
+
+  cfg.pass_mode = true;
+  auto in = tick(obs);
+  ASSERT_FALSE(in.kick_foot.empty());
+  ASSERT_TRUE(in.kick_direction_rad.has_value());
+  EXPECT_NEAR(*in.kick_direction_rad, M_PI / 4, 1e-9);  // from the ball to the person
+
+  // The ball is with the person, 0.6 m were walked during the kick: straight back.
+  obs.ball_base_xy = Point2D{2.4, 0.0};
+  obs.ball_speed = obs.ball_closing_speed = 0.0;
+  obs.spot_base_xy = Point2D{-0.6, 0.0};
+  obs.person_base_xy = Point2D{2.4, 0.0};
+  in = tick(obs);
+  EXPECT_EQ(in.active_node, "HoldPassSpot");
+  EXPECT_LT(in.vx, 0.0);
+  EXPECT_NEAR(in.wz, 0.0, 1e-9);
+  obs.ball_closing_speed = 0.6;  // it comes: stand for the kick
+  EXPECT_DOUBLE_EQ(tick(obs).vx, 0.0);
+
+  obs.spot_base_xy = Point2D{0.05, 0.0};  // at the spot: wait, also for a ball near the dribble zone
+  obs.ball_closing_speed = 0.0;
+  EXPECT_DOUBLE_EQ(tick(obs).vx, 0.0);
+  obs.ball_base_xy = Point2D{0.8, 0.0};  // stopped short of it: fetch it
+  EXPECT_GT(tick(obs).vx, 0.0);
+  obs.ball_state = "lost";  // no search turn: look at the person
+  obs.ball_base_xy.reset();
+  in = tick(obs);
+  EXPECT_EQ(in.active_node, "HoldPassSpot");
+  EXPECT_DOUBLE_EQ(in.wz, 0.0);
+  EXPECT_DOUBLE_EQ(in.head_yaw_offset_rad.value_or(9.0), 0.0);
+}
+
+TEST(SoccerBT, PassModeStandsStillWhenItMayNotPlay)
+{
+  SoccerBTConfig cfg;
+  cfg.kick_walk_in = true;
+  cfg.pass_mode = true;
+  Observation ok;
+  ok.now = 1.0;
+  ok.robot_mode = "walk";
+  ok.ball_state = "tracking";
+  ok.ball_base_xy = Point2D{0.5, 0.0};
+  ok.ball_pos_std = 0.1;
+  ok.spot_base_xy = Point2D{0.0, 0.0};
+  ok.person_base_xy = Point2D{3.0, 0.0};
+  const auto check = [&cfg](const Observation& o, const std::string& why, bool still) {
+    SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+    const auto in = bt.tick(o);
+    EXPECT_TRUE(in.kick_foot.empty()) << why;
+    EXPECT_EQ(bt.kickBlock(), why);
+    EXPECT_LE(in.vx, 0.0) << why;
+    if (still) {
+      EXPECT_DOUBLE_EQ(in.vx, 0.0) << why;
+      EXPECT_DOUBLE_EQ(in.wz, 0.0) << why;
+    }
+  };
+  Observation o = ok;
+  o.spot_base_xy.reset();
+  check(o, "pass_spot_not_marked", true);
+  o = ok;
+  o.person_base_xy.reset();
+  check(o, "pass_spot_not_marked", true);
+  o = ok;
+  o.spot_base_xy = Point2D{-1.6, 0.0};
+  check(o, "too_far_from_pass_spot", true);
+  o = ok;
+  o.spot_base_xy = Point2D{-0.8, 0.0};
+  o.ball_base_xy = Point2D{0.6, 0.0};
+  check(o, "off_the_pass_spot", false);
+  o = ok;
+  o.person_base_xy = Point2D{0.9, 0.0};
+  check(o, "person_too_close", false);
+  o = ok;
+  o.person_base_xy = Point2D{0.0, 3.0};
+  o.ball_base_xy = Point2D{0.5, 0.0};
+  SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+  EXPECT_TRUE(bt.tick(o).kick_foot.empty());
+  EXPECT_EQ(bt.kickBlock(), "person_not_ahead");
+}
+
 TEST(SoccerBT, SafetyPreemptsAllStatesAndClearsMemory)
 {
   SoccerBTConfig cfg;
@@ -581,7 +682,7 @@ TEST(SoccerBT, XmlContainsTreeNodesModelForGroot2)
            "AimHeadAtBall", "CanAttemptKick", "CanDribble", "DribblePush",
            "FootBearingOK", "HaltAndClearMemory", "HasBallTrack", "HoldAndScanFeatures",
            "HoldZeroForKick", "HoldZeroForSettle", "InKickWindow", "IsBodyNotControllable",
-           "IsGoalAligned", "IsKickInFlightOrCooldown", "IsNavHold", "SearchIdleHold",
+           "HoldPassSpot", "IsGoalAligned", "IsPassMode", "IsKickInFlightOrCooldown", "IsNavHold", "SearchIdleHold",
            "SendKickRequest", "SlowLineUpApproach", "StandingSettled",
            "SweepHeadLastKnown", "TurnInPlaceSearch", "TurnToLineUpFoot",
            "WalkTowardBall"}) {
@@ -641,8 +742,8 @@ TEST(SoccerBTSnapshot, StructureNodeCountAndLiveStatus)
   ASSERT_TRUE(snap["nodes"].is_array());
   // soccer_bt.xml: 1 root + 3 safety/kick-lock groups (3 each) + KickBall (15)
   // + Dribble (4) + Chase (4) + Search (4) = 37 nodes.
-  EXPECT_EQ(snap["nodes"].size(), 37u);
-  EXPECT_EQ(snap["node_count"].get<std::size_t>(), 37u);
+  EXPECT_EQ(snap["nodes"].size(), 40u);
+  EXPECT_EQ(snap["node_count"].get<std::size_t>(), 40u);
 
   std::set<int> uids;
   std::map<int, nlohmann::json> by_uid;
@@ -658,7 +759,7 @@ TEST(SoccerBTSnapshot, StructureNodeCountAndLiveStatus)
     uids.insert(n["uid"].get<int>());
     by_uid[n["uid"].get<int>()] = n;
   }
-  EXPECT_EQ(uids.size(), 37u) << "UIDs must be unique";
+  EXPECT_EQ(uids.size(), 40u) << "UIDs must be unique";
 
   // Root is first with parent -1; every child link is mirrored by parent_uid.
   EXPECT_EQ(snap["nodes"][0]["parent_uid"].get<int>(), -1);
@@ -680,7 +781,7 @@ TEST(SoccerBTSnapshot, StructureNodeCountAndLiveStatus)
   EXPECT_EQ(named["SafetyBodyGuard"]["status"], "FAILURE");
   EXPECT_EQ(named["IsBodyNotControllable"]["type"], "Condition");
   EXPECT_EQ(named["IsBodyNotControllable"]["ports"]["estop"], "{estop}");
-  EXPECT_EQ(named["RootPriority"]["children_uids"].size(), 7u);
+  EXPECT_EQ(named["RootPriority"]["children_uids"].size(), 8u);
 
   EXPECT_EQ(snap["intent"]["high_level_state"], "search");
   EXPECT_EQ(snap["intent"]["active_node"], "SweepHeadLastKnown");
