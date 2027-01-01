@@ -526,11 +526,14 @@ def test_ball_chase_vision_routing(monkeypatch, tmp_path, platform, package, ins
     if expected == 'legacy':
         assert _node_executables(actions, ctx) == {('humanoid_ball_chase', 'ball_chase_vision')}
     else:
-        assert isinstance(actions[0], IncludeLaunchDescription)
-        assert dict(actions[0].launch_arguments) == {
+        def include():  # scoped by a group, so that its arguments do not leak
+            group, = mod._build_vision_actions(ctx, [])
+            assert isinstance(group, GroupAction)
+            return next(e for e in group.get_sub_entities() if isinstance(e, IncludeLaunchDescription))
+
+        assert dict(include().launch_arguments) == {
             'params_file': str(tmp_path / 'config' / 'k1_vision_lab_int8.yaml'),
             'enable_gaze_tracking': 'false',
         }
         ctx.launch_configurations['vision_params_file'] = '/custom/vision.yaml'
-        custom = mod._build_vision_actions(ctx, [])[0]
-        assert dict(custom.launch_arguments)['params_file'] == '/custom/vision.yaml'
+        assert dict(include().launch_arguments)['params_file'] == '/custom/vision.yaml'

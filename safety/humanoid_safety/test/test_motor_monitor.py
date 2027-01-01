@@ -216,9 +216,14 @@ def test_config_hot_reload_keeps_all_motors_and_clears_changed_identity(tmp_path
     from humanoid_safety.motor_web_node import LiveMotorConfig
     path = tmp_path / 'motors.yaml'
     def write(motors):
+        import os
         import yaml
+        before = path.stat().st_mtime_ns if path.exists() else 0
         path.write_text(yaml.safe_dump({'motor_control_node': {'ros__parameters': {
             'default_can_interface': 'can1', 'hardware_verified': False, 'motors': motors}}}))
+        # Two writes of one size within a clock tick of the file system look the same.
+        now = max(path.stat().st_mtime_ns, before + 10**9)
+        os.utime(path, ns=(now, now))
     cfg = {'a': {'motor_id': 1, 'model': 'rs-03', 'kp': 20},
            'b': {'motor_id': 2, 'model': 'rs-04', 'kp': 30}}
     write(cfg)
