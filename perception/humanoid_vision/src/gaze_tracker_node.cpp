@@ -71,6 +71,9 @@ public:
         declare_parameter<std::string>("gaze_topic", "/platform/gaze_target");
     const std::string fallback_topic =
         declare_parameter<std::string>("fallback_yaw_topic", "/task_bt/head_yaw_rad");
+    // Goes with the yaw above; without a fresh one the head is held level. Empty: always level.
+    const std::string fallback_pitch_topic =
+        declare_parameter<std::string>("fallback_pitch_topic", "/task_bt/head_pitch_rad");
     const std::string imu_topic =
         declare_parameter<std::string>("imu_topic", "/imu/data");
 
@@ -114,6 +117,15 @@ public:
             fallback_at_ = now();
             fallback_seen_ = true;
           });
+      if (!fallback_pitch_topic.empty()) {
+        fallback_pitch_sub_ = create_subscription<std_msgs::msg::Float32>(
+            fallback_pitch_topic, rclcpp::QoS(2),
+            [this](std_msgs::msg::Float32::ConstSharedPtr msg) {
+              if (!std::isfinite(msg->data)) return;
+              fallback_pitch_ = std::clamp(static_cast<double>(msg->data), pitch_min_, pitch_max_);
+              fallback_pitch_at_ = now();
+            });
+      }
     }
     if (vor_yaw_gain_ > 0.0 || vor_pitch_gain_ > 0.0) {
       imu_sub_ = create_subscription<sensor_msgs::msg::Imu>(
@@ -121,7 +133,7 @@ public:
           [this](sensor_msgs::msg::Imu::ConstSharedPtr msg) { receive_imu(*msg); });
     }
 
-    last_tick_ = received_at_ = fallback_at_ = imu_at_ = now();
+    last_tick_ = received_at_ = fallback_at_ = fallback_pitch_at_ = imu_at_ = now();
     timer_ = rclcpp::create_timer(
         this, get_clock(), rclcpp::Duration::from_seconds(1.0 / rate),
         [this]() { tick(); });
@@ -281,7 +293,9 @@ private:
     } else {
       wanted_yaw_v = slew_to_target(yaw_, fallback_yaw_, max_yaw_speed_, max_yaw_accel_);
       if (enable_pitch_) {
-        wanted_pitch_v = slew_to_target(pitch_, 0.0, max_pitch_speed_, max_pitch_accel_);
+        const bool pitch_fresh = (current - fallback_pitch_at_).seconds() <= fallback_timeout_s_;
+        wanted_pitch_v = slew_to_target(
+            pitch_, pitch_fresh ? fallback_pitch_ : 0.0, max_pitch_speed_, max_pitch_accel_);
       }
     }
 
@@ -326,15 +340,15 @@ private:
   double delay_compensation_s_ = -1.0, yaw_goal_ = 0.0, pitch_goal_ = 0.0;
   std::deque<Pose> history_;
   double imu_wx_ = 0.0, imu_wy_ = 0.0, imu_wz_ = 0.0;
-  double fallback_yaw_ = 0.0;
+  double fallback_yaw_ = 0.0, fallback_pitch_ = 0.0;
   bool target_valid_ = false, fallback_seen_ = false, imu_valid_ = false;
-  rclcpp::Time last_tick_, received_at_, fallback_at_, imu_at_;
+  rclcpp::Time last_tick_, received_at_, fallback_at_, fallback_pitch_at_, imu_at_;
   builtin_interfaces::msg::Time target_stamp_;
   sensor_msgs::msg::CameraInfo::ConstSharedPtr camera_info_;
   rclcpp::Publisher<platform_interfaces::msg::GazeTarget>::SharedPtr gaze_pub_;
   rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_sub_;
   rclcpp::Subscription<geometry_msgs::msg::PointStamped>::SharedPtr target_sub_;
-  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr fallback_sub_;
+  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr fallback_sub_, fallback_pitch_sub_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   rclcpp::TimerBase::SharedPtr timer_;
 };

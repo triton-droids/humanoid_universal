@@ -53,6 +53,7 @@ The original physical-device instructions are retained in
 | `/head/servo_target_rad` | `std_msgs/Float32`, absolute rad | yaw `track_node` → head MCU (only publisher) |
 | `/head/tilt_target_rad` | `std_msgs/Float32`, absolute rad | `pitch_tracker` → head MCU (pitch axis, planned) |
 | `/task_bt/head_yaw_rad` | `std_msgs/Float32`, absolute rad | `task_bt_node` search sweep → yaw `track_node` fallback |
+| `/task_bt/head_pitch_rad` | `std_msgs/Float32`, absolute rad, + down | `task_bt_node` search → `gaze_tracker_node` fallback, with the yaw |
 | `/head/joint_states` | `sensor_msgs/JointState` (`neck_yaw_joint`, `neck_pitch_joint`) | `head_state_node` (now) or head MCU (planned) → TF display |
 
 **Yaw priority.** The yaw tracker is the only publisher on `/head/servo_target_rad`.
