@@ -76,10 +76,16 @@
                         high_level="{high_level}" active_node="{active_node}"/>
       </ReactiveSequence>
 
-      <!-- 5. Search state: timed head sweep -> slow in-place turn -> short idle wait, repeated
-           until the ball is found (SearchIdleHold succeeds after search_idle_s).
+      <!-- 5. Search state: look where the ball was last seen, then down at the feet (both once per
+           loss), then head sweep -> slow in-place turn -> short wait, repeated until it is found.
            In BT.CPP v4, Sequence remembers RUNNING step across ticks and resets on halt/preemption. -->
       <Sequence name="SearchLostBall">
+        <LookAtLastBall vx="{out_vx}" wz="{out_wz}"
+                            has_head_yaw="{out_has_head_yaw}" head_yaw="{out_head_yaw}"
+                            high_level="{high_level}" active_node="{active_node}"/>
+        <LookDownSearch vx="{out_vx}" wz="{out_wz}"
+                            has_head_yaw="{out_has_head_yaw}" head_yaw="{out_head_yaw}"
+                            high_level="{high_level}" active_node="{active_node}"/>
         <SweepHeadLastKnown vx="{out_vx}" wz="{out_wz}"
                             has_head_yaw="{out_has_head_yaw}" head_yaw="{out_head_yaw}"
                             high_level="{high_level}" active_node="{active_node}"/>
@@ -186,6 +192,22 @@
       <output_port name="wz" type="double"/>
     </Action>
     <Condition ID="StandingSettled"/>
+    <Action ID="LookAtLastBall">
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="has_head_yaw" type="bool"/>
+      <output_port name="head_yaw" type="double"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
+    <Action ID="LookDownSearch">
+      <output_port name="active_node" type="std::string"/>
+      <output_port name="has_head_yaw" type="bool"/>
+      <output_port name="head_yaw" type="double"/>
+      <output_port name="high_level" type="std::string"/>
+      <output_port name="vx" type="double"/>
+      <output_port name="wz" type="double"/>
+    </Action>
     <Action ID="SweepHeadLastKnown">
       <output_port name="active_node" type="std::string"/>
       <output_port name="has_head_yaw" type="bool"/>

@@ -47,6 +47,7 @@ public:
     // Topic parameters (shadow outputs by default to avoid second-writer conflicts)
     declare_parameter<std::string>("cmd_vel_topic", "/task_bt/cmd_vel");
     declare_parameter<std::string>("head_yaw_topic", "/task_bt/head_yaw_rad");
+    declare_parameter<std::string>("head_pitch_topic", "/task_bt/head_pitch_rad");
     declare_parameter<std::string>("mode_request_topic", "/mode_manager/request");
     declare_parameter<std::string>("walk_kick_topic", "/walk/kick");
     declare_parameter<std::string>("status_topic", "/task_bt/state");
@@ -83,10 +84,16 @@ public:
     cfg.walk_in_bearing_rad =
         declare_parameter<double>("walk_in_bearing_rad", cfg.walk_in_bearing_rad);
     cfg.walk_in_pos_std = declare_parameter<double>("walk_in_pos_std", cfg.walk_in_pos_std);
+    cfg.walk_in_max_unseen_s =
+        declare_parameter<double>("walk_in_max_unseen_s", cfg.walk_in_max_unseen_s);
+    cfg.walk_in_min_distance_m =
+        declare_parameter<double>("walk_in_min_distance_m", cfg.walk_in_min_distance_m);
     cfg.walk_in_rolling_distance_m =
         declare_parameter<double>("walk_in_rolling_distance_m", cfg.walk_in_rolling_distance_m);
     cfg.walk_in_rolling_speed =
         declare_parameter<double>("walk_in_rolling_speed", cfg.walk_in_rolling_speed);
+    cfg.walk_in_rolling_max_speed =
+        declare_parameter<double>("walk_in_rolling_max_speed", cfg.walk_in_rolling_max_speed);
     cfg.shoot_range_m = declare_parameter<double>("shoot_range_m", cfg.shoot_range_m);
     cfg.dribble_enter_m = declare_parameter<double>("dribble_enter_m", cfg.dribble_enter_m);
     cfg.dribble_exit_m = declare_parameter<double>("dribble_exit_m", cfg.dribble_exit_m);
@@ -172,6 +179,8 @@ public:
 
     cmd_vel_pub_ = create_publisher<geometry_msgs::msg::TwistStamped>(cmd_vel_topic_, 2);
     head_yaw_pub_ = create_publisher<std_msgs::msg::Float32>(head_yaw_topic_, 2);
+    head_pitch_pub_ = create_publisher<std_msgs::msg::Float32>(
+        get_parameter("head_pitch_topic").as_string(), 2);
     mode_req_pub_ = create_publisher<std_msgs::msg::String>(mode_request_topic_, 2);
     walk_kick_pub_ = create_publisher<std_msgs::msg::String>(walk_kick_topic_, 2);
     status_pub_ = create_publisher<std_msgs::msg::String>(status_topic_, 2);
@@ -257,6 +266,15 @@ private:
   // Play from here, with the person pass_person_m straight ahead.
   void onMarkPassSpot(std_srvs::srv::Trigger::Response& res)
   {
+    // The odometry stands still outside the walk, so a robot moved in PREP would play from a wrong place.
+    const auto mode_age = ageOf(last_mode_rx_, nowSec());
+    if (mode_age.is_null() || mode_age.get<double>() > mode_timeout_s_ ||
+        (robot_mode_ != "stand" && robot_mode_ != "walk")) {
+      res.success = false;
+      res.message = "not marked: the robot is not walking by itself yet (mode " + robot_mode_ + "): X, A, then mark";
+      RCLCPP_WARN(get_logger(), "%s", res.message.c_str());
+      return;
+    }
     try {
       const auto tf = tf_buffer_->lookupTransform(ball_frame_, base_frame_, tf2::TimePointZero);
       const double age = (get_clock()->now() - rclcpp::Time(tf.header.stamp)).seconds();
@@ -372,6 +390,16 @@ private:
       ball_pos_std_ = std::numeric_limits<double>::infinity();
     }
     last_ball_rx_ = nowSec();
+    ball_seen_at_.reset();
+    if (wm.contains("since_seen_s") && wm["since_seen_s"].is_number()) {
+      ball_seen_at_ = *last_ball_rx_ - wm["since_seen_s"].get<double>();
+    }
+    // Where to look for it once it is lost. Not where the tracker carries it long after the last detection.
+    if ((ball_state_ == "tracking" || ball_state_ == "coasting") && ball_world_xy_.has_value() &&
+        ball_world_xy_->isFinite() && (!ball_seen_at_.has_value() || *last_ball_rx_ - *ball_seen_at_ < 1.0)) {
+      last_ball_xy_ = ball_world_xy_;
+      last_ball_frame_ = ball_frame_;
+    }
   }
 
 
@@ -462,9 +490,14 @@ private:
       obs.ball_state = obs.ball_base_xy.has_value() ? ball_state_ : "lost";
       obs.ball_speed = ball_speed_;
       obs.ball_closing_speed = ball_closing_speed_;
+      obs.ball_seen_at = ball_seen_at_;
       obs.ball_pos_std = ball_pos_std_;
     } else {
       obs.ball_state = "lost";
+    }
+
+    if (last_ball_xy_.has_value()) {
+      obs.last_ball_base_xy = transformToBase(last_ball_frame_, *last_ball_xy_);
     }
 
     if (goal_world_.has_value()) {
@@ -487,6 +520,8 @@ private:
       obs.ball_state = test_override_.ball_state;
       obs.ball_base_xy = test_override_.ball_base_xy;
       obs.ball_speed = test_override_.ball_speed;
+      obs.ball_seen_at.reset();
+      obs.last_ball_base_xy.reset();
       obs.ball_pos_std = test_override_.ball_pos_std;
       obs.standing = test_override_.standing;
       obs.walk_kick = test_override_.walk_kick;
@@ -508,6 +543,10 @@ private:
     }
     bt_lock.unlock();
 
+    if (intent.active_node == "HaltAndClearMemory") {
+      last_ball_xy_.reset();  // the odometry may jump until the robot walks again
+    }
+
     geometry_msgs::msg::TwistStamped cmd;
     cmd.header.stamp = get_clock()->now();
     cmd.header.frame_id = base_frame_;
@@ -519,6 +558,9 @@ private:
       std_msgs::msg::Float32 yaw_msg;
       yaw_msg.data = static_cast<float>(*intent.head_yaw_offset_rad);
       head_yaw_pub_->publish(yaw_msg);
+      std_msgs::msg::Float32 pitch_msg;
+      pitch_msg.data = static_cast<float>(intent.head_pitch_rad.value_or(0.0));
+      head_pitch_pub_->publish(pitch_msg);
     }
 
     if (publish_mode_requests_ && !intent.kick_foot.empty()) {
@@ -550,7 +592,15 @@ private:
     };
     if (pass_spot_.has_value() && obs.spot_base_xy.has_value() && obs.person_base_xy.has_value()) {
       st["pass"] = {{"spot_m", std::hypot(obs.spot_base_xy->x, obs.spot_base_xy->y)},
-                    {"person_m", std::hypot(obs.person_base_xy->x, obs.person_base_xy->y)}};
+                    {"person_m", std::hypot(obs.person_base_xy->x, obs.person_base_xy->y)},
+                    {"spot_x", obs.spot_base_xy->x},
+                    {"spot_y", obs.spot_base_xy->y}};
+      RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
+        "pass: spot %.2f m ahead, %.2f m left; person at %.0f deg; %s, vx %.2f wz %.2f, ball %s, mode %s %s",
+        obs.spot_base_xy->x, obs.spot_base_xy->y,
+        std::atan2(obs.person_base_xy->y, obs.person_base_xy->x) * 180.0 / M_PI,
+        intent.active_node.c_str(), intent.vx, intent.wz, obs.ball_state.c_str(),
+        obs.robot_mode.c_str(), kick_block.c_str());
     }
     const nlohmann::json ages = {
       {"mode_age_s", ageOf(last_mode_rx_, now)},
@@ -657,10 +707,13 @@ private:
   std::string ball_state_{"lost"};
   std::string ball_frame_{"odom"};
   std::optional<Point2D> ball_world_xy_;
+  std::optional<Point2D> last_ball_xy_;  // in last_ball_frame_
+  std::string last_ball_frame_;
   double ball_speed_{0.0};
   double ball_closing_speed_{0.0};
   double ball_pos_std_{std::numeric_limits<double>::infinity()};
   std::optional<double> last_ball_rx_;
+  std::optional<double> ball_seen_at_;  // when the ball was last detected, on nowSec()'s clock
 
   std::optional<geometry_msgs::msg::PointStamped> goal_world_;
 
@@ -678,6 +731,7 @@ private:
 
   rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr cmd_vel_pub_;
   rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr head_yaw_pub_;
+  rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr head_pitch_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr mode_req_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr walk_kick_pub_;
   rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;

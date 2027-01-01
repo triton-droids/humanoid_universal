@@ -70,6 +70,12 @@ struct SoccerBTConfig
   double walk_in_distance_m{0.65};
   double walk_in_bearing_rad{0.30};
   double walk_in_pos_std{0.9};
+  // Not for a ball out of sight for longer than this, nor for one reported under the robot: the kick
+  // ends by itself once the ball is unseen for 1 s (K1, 2026-12-31, kick 8: asked for 1.2 s after the
+  // last detection, 0.06 m ahead, over after 0.02 s). Below the kick policy's own 0.85 s, which refuses
+  // a request without saying so: that costs kick_timeout_s.
+  double walk_in_max_unseen_s{0.7};
+  double walk_in_min_distance_m{0.2};
   // A ball rolling to the robot at walk_in_rolling_speed (m/s) or faster is asked for from
   // walk_in_rolling_distance_m, because the kick takes 1.0-1.4 s to reach it. 0 = off. The kick
   // policy must accept that distance too (booster_deploy: rolling_trigger_distance).
@@ -77,6 +83,10 @@ struct SoccerBTConfig
   // Above the policy's own 0.3 m/s, so that the next status does not make it drop the request.
   // Walking to a still ball, the tracker reported up to 0.26 m/s (K1, 2026-12-31).
   double walk_in_rolling_speed{0.35};
+  // One wrong detection looks like a fast ball (K1, 2026-12-31: 2.4 m/s reported, 1.1 measured on video,
+  // and the kick was asked for). So two detections in a row must have it coming: this one at
+  // walk_in_rolling_speed, the one before at half of it; faster than this is no pass but an error.
+  double walk_in_rolling_max_speed{3.0};
 
   // Passing with a person (off by default). The spot and the person are marked once, standing where
   // the robot should play from; unmarked, or carried away from the spot, it neither walks nor kicks.
@@ -110,13 +120,24 @@ struct SoccerBTConfig
   double coast_turn_only_std{0.5};
 
   // Search state thresholds
-  double search_sweep_s{2.5};
+  // First where the ball was last seen, then down in front of the feet, then left and right, then turn.
+  // The looks are as long as the head (K1: 0.6 rad/s sideways, 0.3 rad/s down) and a detection (0.4 s) need.
+  double search_look_s{1.5};
+  double search_down_s{2.5};
+  double search_down_rad{0.7};          // + is down
+  double search_head_max_rad{0.9};      // how far the head turns to the remembered place
+  double search_camera_height_m{0.8};   // above the ball's centre
+  double search_head_speed{0.5};        // rad/s of the sweep; faster, the head lags and sweeps less
+  double search_sweep_s{4.0};           // at that speed: to one side, then to the other
   double search_turn_s{5.0};
   double search_wz{0.18};
   double search_head_amp_rad{0.65};
   // Stand still this long after the in-place turn, then sweep and turn again,
   // so a ball outside the field of view is eventually found (was: wait forever).
-  double search_idle_s{2.0};
+  double search_idle_s{1.0};
+  // Pass mode: search once after losing the ball, on the spot, then face the person again.
+  double pass_search_turn_s{5.0};
+  double pass_search_turn_rad{1.05};    // at most this far off the person
 
   // Localization hold scan
   double hold_head_amp_rad{0.45};
@@ -132,7 +153,9 @@ struct Observation
   std::optional<Point2D> ball_base_xy;
   double ball_speed{0.0};
   double ball_closing_speed{0.0};       // m/s toward the robot, the robot's own motion left out
+  std::optional<double> ball_seen_at;   // when the last detection was taken, on now's clock; unset: unknown
   double ball_pos_std{std::numeric_limits<double>::infinity()};
+  std::optional<Point2D> last_ball_base_xy;  // where it was last seen on the field, from here; kept when lost
   std::optional<Point2D> goal_base_xy;
   std::optional<Point2D> spot_base_xy;    // pass mode: where to play from
   std::optional<Point2D> person_base_xy;  // pass mode: whom to pass to
@@ -147,6 +170,7 @@ struct Intent
   double wz{0.0};
   bool head_track_ball{false};
   std::optional<double> head_yaw_offset_rad;
+  std::optional<double> head_pitch_rad;  // + is down; unset with a yaw: level
   std::string kick_foot;                // "" | "left_foot" | "right_foot"
   std::optional<double> kick_direction_rad;  // from straight ahead; unset: as the kick chooses
   std::string high_level_state{"safety"};  // safety | kick | pass | dribble | chase | search
@@ -169,12 +193,66 @@ struct RuntimeContext
   std::unordered_map<std::string, bool> hysteresis;
   std::string reject_reason;
   std::optional<double> pass_direction;  // of the kick asked for on this tick
+  std::optional<double> head_pitch;      // of the search on this tick
+  // The search since the ball was lost: cleared by a tracked ball (updateSearch()).
+  double search_dir{0.0};                // the side it turns to, +1 left; kept, or it would turn back and forth
+  bool search_looked{false};             // the remembered place and the feet are done
+  std::optional<double> pass_search_at;  // pass mode: when it began
+  bool pass_search_done{false};
   // Why the kick branch did not send a kick on this tick (first failing check in
   // tree order); cleared at the start of every tick. Diagnostics only.
   std::string kick_block;
   // Low-passed ball position for the kick branch (kick_filter_s); reset on leaving it.
   std::optional<Point2D> kick_ball;
   double kick_ball_t{0.0};
+  // The ball is rolling to the robot, on the word of two detections (updateRollingIn).
+  bool rolling_in{false};
+  std::optional<double> rolling_seen_at;   // the detection looked at last
+  double rolling_closing{0.0};             // its closing speed
+  bool rolling_before{false};              // the detection before it had the ball coming too
+
+  // Once per tick, before the tree. The closing speed of one detection changes a little from tick to
+  // tick (friction, the robot turning), so only a new detection counts as a second word.
+  void updateRollingIn()
+  {
+    const double closing = obs.ball_closing_speed;
+    const bool tracked = (obs.ball_state == "tracking" || obs.ball_state == "coasting") &&
+                         obs.ball_base_xy.has_value() && std::isfinite(closing);
+    const bool coming = tracked && closing >= cfg.walk_in_rolling_speed &&
+                        closing <= cfg.walk_in_rolling_max_speed;
+    if (!tracked || !obs.ball_seen_at.has_value()) {
+      rolling_in = coming;  // no detection times (test override): on the word of this tick alone
+      rolling_seen_at.reset();
+      rolling_before = false;
+      return;
+    }
+    if (!rolling_seen_at.has_value()) {
+      rolling_before = false;
+      rolling_seen_at = obs.ball_seen_at;
+    } else if (std::abs(*obs.ball_seen_at - *rolling_seen_at) > 0.05) {  // detections are 0.2 s apart
+      rolling_before = rolling_closing >= 0.5 * cfg.walk_in_rolling_speed &&
+                       rolling_closing <= cfg.walk_in_rolling_max_speed;
+      rolling_seen_at = obs.ball_seen_at;
+    }
+    rolling_closing = closing;
+    rolling_in = coming && rolling_before;
+  }
+
+  void clearSearch()
+  {
+    search_dir = 0.0;
+    search_looked = false;
+    pass_search_at.reset();
+    pass_search_done = false;
+  }
+
+  // Once per tick, before the tree.
+  void updateSearch()
+  {
+    if (obs.ball_state == "tracking" || obs.ball_state == "coasting") {
+      clearSearch();
+    }
+  }
 
   const Point2D& kickBall() const
   {
@@ -215,6 +293,7 @@ struct RuntimeContext
     hysteresis.clear();
     reject_reason.clear();
     kick_ball.reset();
+    clearSearch();
   }
 };
 

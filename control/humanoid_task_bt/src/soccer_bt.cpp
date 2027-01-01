@@ -272,6 +272,7 @@ void SoccerBehaviorTree::syncIntentFromBlackboard()
   if (bb->get<bool>("out_has_head_yaw")) {
     out.head_yaw_offset_rad = bb->get<double>("out_head_yaw");
   }
+  out.head_pitch_rad = ctx_->head_pitch;
   out.kick_foot = bb->get<std::string>("out_kick_foot");
   out.kick_direction_rad = ctx_->pass_direction;
   out.high_level_state = bb->get<std::string>("high_level");
@@ -282,9 +283,12 @@ void SoccerBehaviorTree::syncIntentFromBlackboard()
 Intent SoccerBehaviorTree::tick(const Observation& obs)
 {
   ctx_->obs = obs;
+  ctx_->updateRollingIn();
+  ctx_->updateSearch();
   ctx_->resetIntent();
   ctx_->kick_block.clear();
   ctx_->pass_direction.reset();
+  ctx_->head_pitch.reset();
   syncBlackboardInputs();
   if (status_tracker_) {
     status_tracker_->beginTick();
@@ -328,6 +332,7 @@ std::string SoccerBehaviorTree::exportTreeSnapshotJson(double tick_us) const
     {"ball_speed", finiteOrNull(obs.ball_speed)},
     {"ball_closing_speed", finiteOrNull(obs.ball_closing_speed)},
     {"ball_pos_std", finiteOrNull(obs.ball_pos_std)},
+    {"last_ball_base_xy", optPoint(obs.last_ball_base_xy)},
     {"goal_base_xy", optPoint(obs.goal_base_xy)},
     {"spot_base_xy", optPoint(obs.spot_base_xy)},
     {"person_base_xy", optPoint(obs.person_base_xy)},
@@ -345,12 +350,14 @@ std::string SoccerBehaviorTree::exportTreeSnapshotJson(double tick_us) const
     {"hysteresis", hyst},
     {"reject_reason", c.reject_reason},
     {"kick_block", c.kick_block},
+    {"rolling_in", c.rolling_in},
   };
   j["intent"] = {
     {"vx", in.vx},
     {"wz", in.wz},
     {"head_track_ball", in.head_track_ball},
     {"head_yaw_offset_rad", optVal(in.head_yaw_offset_rad)},
+    {"head_pitch_rad", optVal(in.head_pitch_rad)},
     {"kick_foot", in.kick_foot},
     {"high_level_state", in.high_level_state},
     {"active_node", in.active_node},

@@ -103,6 +103,45 @@ const char* passBlock(const RuntimeContext& ctx)
   return nullptr;
 }
 
+// Where the ball was last seen, from straight ahead. By its place on the field when that is known: the
+// bearing it had then is wrong as soon as the robot turns, and a kick turns it.
+double lastBallBearing(const RuntimeContext& ctx)
+{
+  const auto& p = ctx.obs.last_ball_base_xy;
+  return p.has_value() && p->isFinite() ? std::atan2(p->y, p->x) : ctx.last_ball_bearing_rad;
+}
+
+// The side to search first, +1 left.
+double searchDirection(RuntimeContext& ctx)
+{
+  if (ctx.search_dir == 0.0) {
+    ctx.search_dir = lastBallBearing(ctx) >= 0.0 ? 1.0 : -1.0;
+  }
+  return ctx.search_dir;
+}
+
+// Head yaw after t seconds of looking left and right at a steady speed, starting ahead.
+double sweepYaw(const SoccerBTConfig& cfg, double t, double amp, double dir)
+{
+  if (amp <= 0.0) {
+    return 0.0;
+  }
+  const double u = std::fmod(t * cfg.search_head_speed / amp, 4.0);
+  return dir * amp * (u < 1.0 ? u : u < 3.0 ? 2.0 - u : u - 4.0);
+}
+
+// Head yaw toward the place the ball was last seen at, and the pitch to go with it.
+double lookAtLastBall(RuntimeContext& ctx)
+{
+  const auto& cfg = ctx.cfg;
+  const auto& p = ctx.obs.last_ball_base_xy;
+  if (p.has_value() && p->isFinite()) {
+    ctx.head_pitch = clampVal(
+        std::atan2(cfg.search_camera_height_m, std::hypot(p->x, p->y)), 0.0, cfg.search_down_rad);
+  }
+  return clampVal(lastBallBearing(ctx), -cfg.search_head_max_rad, cfg.search_head_max_rad);
+}
+
 double passDirection(const Observation& obs)
 {
   return std::atan2(obs.person_base_xy->y - obs.ball_base_xy->y,
@@ -140,6 +179,8 @@ void registerSoccerNodes(BT::BehaviorTreeFactory& factory,
   factory.registerNodeType<IsPassMode>("IsPassMode", ctx);
   factory.registerNodeType<HoldPassSpot>("HoldPassSpot", ctx);
 
+  factory.registerNodeType<LookAtLastBall>("LookAtLastBall", ctx);
+  factory.registerNodeType<LookDownSearch>("LookDownSearch", ctx);
   factory.registerNodeType<SweepHeadLastKnown>("SweepHeadLastKnown", ctx);
   factory.registerNodeType<TurnInPlaceSearch>("TurnInPlaceSearch", ctx);
   factory.registerNodeType<SearchIdleHold>("SearchIdleHold", ctx);
@@ -362,12 +403,15 @@ BT::NodeStatus CanAttemptKick::tick()
     const auto [dist, bearing] = ballDistBearing(*obs.ball_base_xy);
     ctx_->last_ball_bearing_rad = bearing;
     ctx_->kick_ball.reset();
-    const bool rolling_in = obs.ball_closing_speed >= cfg.walk_in_rolling_speed;
+    const bool rolling_in = ctx_->rolling_in;
     const double max_dist = rolling_in
         ? std::max(cfg.walk_in_distance_m, cfg.walk_in_rolling_distance_m)
         : cfg.walk_in_distance_m;
     const char* why = obs.ball_pos_std > cfg.walk_in_pos_std ? "ball_uncertain"
+        : obs.ball_seen_at.has_value() && obs.now - *obs.ball_seen_at > cfg.walk_in_max_unseen_s
+            ? "ball_not_seen_lately"
         : dist > max_dist ? "outside_kick_zone"
+        : dist < cfg.walk_in_min_distance_m ? "ball_too_near"
         : std::abs(bearing) > cfg.walk_in_bearing_rad ? "ball_not_ahead"
         : cfg.pass_mode && std::abs(passDirection(obs)) > cfg.pass_kick_rad ? "person_not_ahead"
         : nullptr;
@@ -810,6 +854,7 @@ BT::NodeStatus HoldPassSpot::tick()
   const bool ball = validBall(obs);
   double vx = 0.0;
   double wz = 0.0;
+  double head_yaw = 0.0;
   const char* why = passBlock(*ctx_);
   const bool too_close = why != nullptr && std::string(why) == "person_too_close";
   if (why == nullptr || too_close) {
@@ -822,7 +867,7 @@ BT::NodeStatus HoldPassSpot::tick()
     if (ball) {
       const auto [dist, bearing] = ballDistBearing(*obs.ball_base_xy);
       ctx_->last_ball_bearing_rad = bearing;
-      rolling_in = obs.ball_closing_speed >= cfg.walk_in_rolling_speed;
+      rolling_in = ctx_->rolling_in;
       const double from_spot =
           std::hypot(obs.ball_base_xy->x - spot.x, obs.ball_base_xy->y - spot.y);
       fetch = !rolling_in && obs.ball_state == "tracking" && from_spot <= cfg.pass_reach_m;
@@ -833,21 +878,53 @@ BT::NodeStatus HoldPassSpot::tick()
     }
     const bool back = !ctx_->band("pass_at_spot", off, cfg.pass_spot_enter_m, cfg.pass_spot_exit_m);
     if (!fetch && !rolling_in && back) {
-      // It walks only along its own axis: turn a little, so that the axis leads over the spot.
-      if (spot.x < 0.0 && off > cfg.pass_spot_exit_m) {
-        const double axis = std::atan2(-spot.y, -spot.x);
-        face = person + clampVal(normalizeAngle(axis - person), -cfg.pass_face_rad, cfg.pass_face_rad);
+      // It walks only along its own axis: turn the axis onto the spot, whichever end is nearer to
+      // the person, and walk only once it points there. (Bounded to pass_face_rad off the person, it
+      // stepped in place for good 0.7 m to the side of the spot: K1, 2026-12-31.)
+      const double ahead = std::atan2(spot.y, spot.x);
+      const double behind = std::atan2(-spot.y, -spot.x);
+      const bool backward = ctx_->band(
+          "pass_backward", std::abs(normalizeAngle(behind - person)), M_PI / 2 - 0.2, M_PI / 2 + 0.2);
+      face = backward ? behind : ahead;
+      if (std::abs(face) <= cfg.chase_heading_gate_rad) {
+        vx = (backward ? -1.0 : 1.0) * clampVal(0.8 * off, 0.0, cfg.pass_back_speed);
       }
-      vx = clampVal(0.8 * spot.x, -cfg.pass_back_speed, cfg.pass_back_speed);
     }
     if (too_close) {
       vx = std::min(vx, 0.0);
     }
+    if (!ball && !ctx_->pass_search_done) {
+      if (back || too_close) {
+        ctx_->pass_search_done = ctx_->pass_search_at.has_value();  // broken off; else it waits for the spot
+      } else if (obs.last_ball_base_xy.has_value()) {
+        if (!ctx_->pass_search_at.has_value()) {
+          ctx_->pass_search_at = obs.now;
+        }
+        const double dir = searchDirection(*ctx_);
+        const double down = cfg.search_look_s;
+        const double sweep = down + cfg.search_down_s;
+        const double turn = sweep + cfg.search_sweep_s;
+        const double t = obs.now - *ctx_->pass_search_at;
+        const double aside = clampVal(normalizeAngle(lastBallBearing(*ctx_) - person),
+                                      -cfg.pass_search_turn_rad, cfg.pass_search_turn_rad);
+        if (t < down) {
+          head_yaw = lookAtLastBall(*ctx_);
+        } else if (t < sweep) {
+          ctx_->head_pitch = cfg.search_down_rad;
+        } else if (t < turn) {
+          head_yaw = sweepYaw(cfg, t - sweep, cfg.search_head_amp_rad, dir);
+        } else if (t < turn + cfg.pass_search_turn_s && std::abs(aside) > cfg.chase_heading_gate_rad) {
+          face = person + aside;  // the head could not look past it; a ball nearer ahead it has seen
+        } else {
+          ctx_->pass_search_done = true;
+        }
+      }
+    }
     wz = clampVal(1.5 * normalizeAngle(face), -cfg.chase_max_wz, cfg.chase_max_wz);
   }
-  if (!ball) {  // look at the person, who has the ball
+  if (!ball) {  // look at the person, who has the ball; but look around for it once first
     setOutput("has_head_yaw", true);
-    setOutput("head_yaw", 0.0);
+    setOutput("head_yaw", head_yaw);
   }
   setOutput("vx", vx);
   setOutput("wz", wz);
@@ -900,6 +977,100 @@ BT::NodeStatus WalkTowardBall::tick()
 // 5. Search State Nodes (StatefulActionNode for multi-step memory + halt)
 // ============================================================================
 
+LookAtLastBall::LookAtLastBall(const std::string& name, const BT::NodeConfig& config,
+                               std::shared_ptr<RuntimeContext> ctx)
+: BT::StatefulActionNode(name, config), ctx_(std::move(ctx))
+{}
+
+BT::PortsList LookAtLastBall::providedPorts()
+{
+  return {
+    BT::OutputPort<double>("vx"),
+    BT::OutputPort<double>("wz"),
+    BT::OutputPort<bool>("has_head_yaw"),
+    BT::OutputPort<double>("head_yaw"),
+    BT::OutputPort<std::string>("high_level"),
+    BT::OutputPort<std::string>("active_node")
+  };
+}
+
+BT::NodeStatus LookAtLastBall::onStart()
+{
+  if (ctx_->search_looked || !ctx_->obs.last_ball_base_xy.has_value()) {
+    return BT::NodeStatus::SUCCESS;  // only once per loss
+  }
+  started_at_ = ctx_->obs.now;
+  return onRunning();
+}
+
+BT::NodeStatus LookAtLastBall::onRunning()
+{
+  if (std::max(0.0, ctx_->obs.now - started_at_) >= ctx_->cfg.search_look_s) {
+    return BT::NodeStatus::SUCCESS;
+  }
+  const double head_yaw = lookAtLastBall(*ctx_);
+  setOutput("vx", 0.0);
+  setOutput("wz", 0.0);
+  setOutput("has_head_yaw", true);
+  setOutput("head_yaw", head_yaw);
+  setOutput("high_level", std::string("search"));
+  setOutput("active_node", name());
+  return BT::NodeStatus::RUNNING;
+}
+
+void LookAtLastBall::onHalted()
+{
+  started_at_ = 0.0;
+}
+
+LookDownSearch::LookDownSearch(const std::string& name, const BT::NodeConfig& config,
+                               std::shared_ptr<RuntimeContext> ctx)
+: BT::StatefulActionNode(name, config), ctx_(std::move(ctx))
+{}
+
+BT::PortsList LookDownSearch::providedPorts()
+{
+  return {
+    BT::OutputPort<double>("vx"),
+    BT::OutputPort<double>("wz"),
+    BT::OutputPort<bool>("has_head_yaw"),
+    BT::OutputPort<double>("head_yaw"),
+    BT::OutputPort<std::string>("high_level"),
+    BT::OutputPort<std::string>("active_node")
+  };
+}
+
+BT::NodeStatus LookDownSearch::onStart()
+{
+  if (ctx_->search_looked) {
+    return BT::NodeStatus::SUCCESS;  // only once per loss
+  }
+  started_at_ = ctx_->obs.now;
+  return onRunning();
+}
+
+BT::NodeStatus LookDownSearch::onRunning()
+{
+  if (std::max(0.0, ctx_->obs.now - started_at_) >= ctx_->cfg.search_down_s) {
+    ctx_->search_looked = true;
+    return BT::NodeStatus::SUCCESS;
+  }
+  const double head_yaw = 0.0;
+  ctx_->head_pitch = ctx_->cfg.search_down_rad;
+  setOutput("vx", 0.0);
+  setOutput("wz", 0.0);
+  setOutput("has_head_yaw", true);
+  setOutput("head_yaw", head_yaw);
+  setOutput("high_level", std::string("search"));
+  setOutput("active_node", name());
+  return BT::NodeStatus::RUNNING;
+}
+
+void LookDownSearch::onHalted()
+{
+  started_at_ = 0.0;
+}
+
 SweepHeadLastKnown::SweepHeadLastKnown(const std::string& name, const BT::NodeConfig& config,
                                        std::shared_ptr<RuntimeContext> ctx)
 : BT::StatefulActionNode(name, config), ctx_(std::move(ctx))
@@ -929,8 +1100,8 @@ BT::NodeStatus SweepHeadLastKnown::onRunning()
   if (elapsed >= ctx_->cfg.search_sweep_s) {
     return BT::NodeStatus::SUCCESS;
   }
-  const double center = clampVal(ctx_->last_ball_bearing_rad, -0.4, 0.4);
-  const double head_yaw = center + ctx_->cfg.search_head_amp_rad * std::sin(elapsed * 2.5);
+  const double head_yaw =
+      sweepYaw(ctx_->cfg, elapsed, ctx_->cfg.search_head_amp_rad, searchDirection(*ctx_));
   setOutput("vx", 0.0);
   setOutput("wz", 0.0);
   setOutput("has_head_yaw", true);
@@ -974,11 +1145,11 @@ BT::NodeStatus TurnInPlaceSearch::onRunning()
   if (elapsed >= ctx_->cfg.search_turn_s) {
     return BT::NodeStatus::SUCCESS;
   }
-  const double dir = (ctx_->last_ball_bearing_rad >= 0.0) ? 1.0 : -1.0;
+  const double dir = searchDirection(*ctx_);
   setOutput("vx", 0.0);
   setOutput("wz", dir * ctx_->cfg.search_wz);
   setOutput("has_head_yaw", true);
-  setOutput("head_yaw", 0.35 * std::sin(elapsed * 2.5));
+  setOutput("head_yaw", sweepYaw(ctx_->cfg, elapsed, 0.35, dir));
   setOutput("high_level", std::string("search"));
   setOutput("active_node", name());
   return BT::NodeStatus::RUNNING;

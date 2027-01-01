@@ -12,6 +12,7 @@ task_bt_node:
     # Shadow outputs by default so vision_node/track_node keep single-writer safety.
     cmd_vel_topic: /task_bt/cmd_vel
     head_yaw_topic: /task_bt/head_yaw_rad
+    head_pitch_topic: /task_bt/head_pitch_rad
     mode_request_topic: /mode_manager/request
     status_topic: /task_bt/state
     publish_mode_requests: false
@@ -26,6 +27,6 @@ task_bt_node:
     dribble_exit_m: 1.05
     dribble_speed: 0.12
     chase_max_speed: 0.22
-    search_sweep_s: 2.5
+    search_sweep_s: 4.0
     search_turn_s: 5.0
-    search_idle_s: 2.0   # then sweep + turn again until the ball is found
+    search_idle_s: 1.0   # then sweep + turn again until the ball is found

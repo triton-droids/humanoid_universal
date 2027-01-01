@@ -36,22 +36,29 @@ TEST(SoccerBT, SearchProgressionAndHaltResetOnPreemption)
   obs.robot_mode = "stand";
   obs.ball_state = "lost";
 
+  // No place to look at: down first, in front of the feet.
   auto intent = bt.tick(obs);
+  EXPECT_EQ(intent.active_node, "LookDownSearch");
+  EXPECT_DOUBLE_EQ(intent.head_pitch_rad.value_or(0.0), cfg.search_down_rad);
+
+  obs.now = cfg.search_down_s + 0.1;
+  intent = bt.tick(obs);
   EXPECT_EQ(intent.high_level_state, "search");
   EXPECT_EQ(intent.active_node, "SweepHeadLastKnown");
+  EXPECT_FALSE(intent.head_pitch_rad.has_value());
   EXPECT_DOUBLE_EQ(intent.vx, 0.0);
   EXPECT_DOUBLE_EQ(intent.wz, 0.0);
   EXPECT_TRUE(intent.head_yaw_offset_rad.has_value());
 
   // Advance past search_sweep_s -> SequenceWithMemory moves to TurnInPlaceSearch.
-  obs.now = 2.1;
+  obs.now += 2.1;
   intent = bt.tick(obs);
   EXPECT_EQ(intent.high_level_state, "search");
   EXPECT_EQ(intent.active_node, "TurnInPlaceSearch");
   EXPECT_NEAR(intent.wz, cfg.search_wz, 1e-9);
 
   // Ball found -> ChaseBall preempts SearchLostBall and triggers BT.CPP onHalted().
-  obs.now = 2.5;
+  obs.now += 0.4;
   obs.ball_state = "tracking";
   obs.ball_base_xy = Point2D{2.0, 0.0};
   intent = bt.tick(obs);
@@ -60,13 +67,14 @@ TEST(SoccerBT, SearchProgressionAndHaltResetOnPreemption)
   EXPECT_TRUE(intent.head_track_ball);
   EXPECT_GT(intent.vx, 0.0);
 
-  // Ball lost again -> SearchLostBall restarts cleanly from Step 0 (SweepHeadLastKnown).
-  obs.now = 10.0;
+  // Ball lost again -> SearchLostBall restarts cleanly from Step 0, now with a place to look at.
+  obs.now = 20.0;
   obs.ball_state = "lost";
   obs.ball_base_xy.reset();
+  obs.last_ball_base_xy = Point2D{1.0, 0.5};
   intent = bt.tick(obs);
   EXPECT_EQ(intent.high_level_state, "search");
-  EXPECT_EQ(intent.active_node, "SweepHeadLastKnown");
+  EXPECT_EQ(intent.active_node, "LookAtLastBall");
 }
 
 TEST(SoccerBT, ChaseHeadingGateAndCoastingUncertainty)
@@ -368,6 +376,61 @@ TEST(SoccerBT, WalkInKickAsksEarlierForABallRollingIn)
   EXPECT_EQ(result(o), "kicked");
 }
 
+// K1, 2026-12-31, kick 7: one wrong detection had the ball coming at 2.4 m/s (1.1 on video).
+TEST(SoccerBT, RollingBallNeedsTwoDetections)
+{
+  SoccerBTConfig cfg;
+  cfg.kick_walk_in = true;
+  cfg.walk_in_rolling_distance_m = 1.15;
+  // One detection every 0.24 s, seen on 5 ticks each; returns the detection the kick was asked on, or -1.
+  const auto asked_on = [&cfg](const std::vector<double>& closing, double dist, double age_jitter = 0.0) {
+    SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+    for (std::size_t i = 0; i < closing.size(); ++i) {
+      for (int k = 0; k < 5; ++k) {
+        Observation o;
+        o.now = 1.0 + 0.24 * i + 0.05 * k;
+        o.robot_mode = "walk";
+        o.ball_state = k == 0 ? "tracking" : "coasting";
+        o.ball_base_xy = Point2D{dist, 0.0};
+        o.ball_pos_std = 0.3;
+        o.ball_speed = std::abs(closing[i]);
+        o.ball_closing_speed = closing[i] * (1.0 - 0.02 * k);
+        o.ball_seen_at = 1.0 + 0.24 * i - 0.3 + (k % 2 ? age_jitter : 0.0);
+        if (!bt.tick(o).kick_foot.empty()) {
+          return static_cast<int>(i);
+        }
+      }
+    }
+    return -1;
+  };
+  EXPECT_EQ(asked_on({0.0, 2.6, -1.4, -0.7, 0.0}, 0.97), -1);  // a still ball, one detection 0.5 m off
+  EXPECT_EQ(asked_on({0.0, 4.2, -4.5, -0.3, 0.0}, 0.97), -1);  // 0.8 m off
+  EXPECT_EQ(asked_on({0.0, 6.3, 5.7, -4.9, 0.0}, 0.97), -1);   // 1.2 m off: wrong twice, but too fast
+  EXPECT_EQ(asked_on({2.4}, 0.97), -1);                        // the first detection of all
+  EXPECT_EQ(asked_on({2.4, 0.1, 0.0}, 0.97, 0.03), -1);        // the clock's jitter is no detection
+  EXPECT_EQ(asked_on({0.0, 0.13, 0.40, 0.58}, 1.1), 3);        // a pass at 1 m/s, as the tracker reports it
+  EXPECT_EQ(asked_on({0.0, 0.20, 0.40, 0.58}, 1.1), 2);
+  EXPECT_EQ(asked_on({0.0, 2.6}, 0.6), 0);                     // near: as for a still ball
+
+  // Confirmed on its way, so nothing is lost at the line.
+  SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+  Observation o;
+  o.robot_mode = "walk";
+  o.ball_state = "tracking";
+  o.ball_pos_std = 0.2;
+  o.ball_speed = o.ball_closing_speed = 0.8;
+  for (int i = 0; i < 20; ++i) {
+    o.now = 1.0 + 0.24 * i;
+    o.ball_seen_at = o.now - 0.3;
+    o.ball_base_xy = Point2D{2.5 - 0.8 * 0.24 * i, 0.0};
+    const bool asked = !bt.tick(o).kick_foot.empty();
+    EXPECT_EQ(asked, o.ball_base_xy->x <= 1.15) << o.ball_base_xy->x;
+    if (asked) {
+      break;
+    }
+  }
+}
+
 TEST(SoccerBT, PassModeKicksAtThePersonAndGoesBackInsteadOfChasing)
 {
   SoccerBTConfig cfg;
@@ -419,6 +482,166 @@ TEST(SoccerBT, PassModeKicksAtThePersonAndGoesBackInsteadOfChasing)
   EXPECT_EQ(in.active_node, "HoldPassSpot");
   EXPECT_DOUBLE_EQ(in.wz, 0.0);
   EXPECT_DOUBLE_EQ(in.head_yaw_offset_rad.value_or(9.0), 0.0);
+}
+
+// The side comes from the place on the field, not from the bearing the ball had: a kick turns the robot.
+// It is kept while the robot turns past that place, and the two looks are not repeated.
+TEST(SoccerBT, SearchGoesToTheLastPlaceAndKeepsItsSide)
+{
+  SoccerBTConfig cfg;
+  SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+  Observation obs;
+  obs.now = 0.0;
+  obs.robot_mode = "stand";
+  obs.ball_state = "tracking";
+  obs.ball_base_xy = Point2D{1.5, 0.3};  // last on the left
+  bt.tick(obs);
+  obs.ball_state = "lost";
+  obs.ball_base_xy.reset();
+
+  std::map<std::string, int> starts;
+  std::string last;
+  double heading = 100.0 * M_PI / 180.0;  // the kick turned it 100 deg left: the ball is now on the right
+  double turned = 0.0;
+  double yaw_lo = 0.0;
+  double yaw_hi = 0.0;
+  for (; obs.now < 40.0; obs.now += 0.05) {
+    const double b = std::atan2(0.3, 1.5) - heading;
+    obs.last_ball_base_xy = Point2D{1.53 * std::cos(b), 1.53 * std::sin(b)};
+    const auto in = bt.tick(obs);
+    EXPECT_EQ(in.high_level_state, "search");
+    EXPECT_DOUBLE_EQ(in.vx, 0.0);
+    EXPECT_LE(in.wz, 0.0) << "at " << obs.now;
+    if (in.active_node != last) {
+      last = in.active_node;
+      ++starts[last];
+      if (last == "LookAtLastBall") {
+        EXPECT_NEAR(*in.head_yaw_offset_rad, -cfg.search_head_max_rad, 1e-9);
+        EXPECT_NEAR(in.head_pitch_rad.value_or(0.0), std::atan2(cfg.search_camera_height_m, 1.53), 1e-9);
+      }
+    }
+    if (last == "SweepHeadLastKnown") {
+      yaw_lo = std::min(yaw_lo, *in.head_yaw_offset_rad);
+      yaw_hi = std::max(yaw_hi, *in.head_yaw_offset_rad);
+    }
+    heading += in.wz * 0.05;
+    turned += std::abs(in.wz) * 0.05;
+  }
+  EXPECT_EQ(starts["LookAtLastBall"], 1);
+  EXPECT_EQ(starts["LookDownSearch"], 1);
+  EXPECT_GE(starts["TurnInPlaceSearch"], 3);
+  EXPECT_GT(turned, 2.0);
+  EXPECT_NEAR(yaw_lo, -cfg.search_head_amp_rad, 0.05);  // the sweep is done to both ends
+  EXPECT_NEAR(yaw_hi, cfg.search_head_amp_rad, 0.05);
+}
+
+// Pass mode: one search on the spot, at most pass_search_turn_rad off the person, then back to facing them.
+TEST(SoccerBT, PassModeSearchesOnceAndFacesThePersonAgain)
+{
+  SoccerBTConfig cfg;
+  cfg.pass_mode = true;
+  for (const double ball_deg : {5.0, 60.0, -150.0}) {
+    SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+    Observation obs;
+    obs.robot_mode = "stand";
+    obs.ball_state = "lost";
+    obs.spot_base_xy = Point2D{0.05, 0.0};
+    double heading = 0.0;
+    double most = 0.0;
+    double down = 0.0;
+    for (obs.now = 0.0; obs.now < 40.0; obs.now += 0.05) {
+      const double b = ball_deg * M_PI / 180.0 - heading;
+      obs.last_ball_base_xy = Point2D{std::cos(b), std::sin(b)};
+      obs.person_base_xy = Point2D{3.0 * std::cos(heading), -3.0 * std::sin(heading)};
+      const auto in = bt.tick(obs);
+      EXPECT_EQ(in.active_node, "HoldPassSpot");
+      EXPECT_DOUBLE_EQ(in.vx, 0.0);
+      down = std::max(down, in.head_pitch_rad.value_or(0.0));
+      heading += in.wz * 0.05;
+      most = std::abs(heading) > std::abs(most) ? heading : most;
+    }
+    EXPECT_NEAR(down, cfg.search_down_rad, 1e-9);
+    EXPECT_LE(std::abs(most), cfg.pass_search_turn_rad + 0.01);
+    EXPECT_EQ(std::abs(most) > 0.5, std::abs(ball_deg) > 30.0) << ball_deg;
+    if (std::abs(ball_deg) > 30.0) {
+      EXPECT_GT(most * ball_deg, 0.0);  // to the ball's side
+    }
+    EXPECT_NEAR(heading, 0.0, 0.02);
+    EXPECT_TRUE(bt.context().pass_search_done);
+
+    // Carried off the spot and back: no second search. A tracked ball allows the next one.
+    obs.spot_base_xy = Point2D{-0.5, 0.0};
+    bt.tick(obs);
+    obs.spot_base_xy = Point2D{0.05, 0.0};
+    obs.now += 5.0;
+    EXPECT_FALSE(bt.tick(obs).head_pitch_rad.has_value());
+    obs.ball_state = "tracking";
+    obs.ball_base_xy = Point2D{2.5, 0.0};
+    bt.tick(obs);
+    obs.ball_state = "lost";
+    obs.ball_base_xy.reset();
+    EXPECT_TRUE(bt.tick(obs).head_pitch_rad.has_value());
+  }
+}
+
+// K1, 2026-12-31, kick 8: asked for 1.2 s after the last detection, with the ball 0.06 m ahead.
+TEST(SoccerBT, WalkInKickNeedsARecentBallInFrontOfTheFeet)
+{
+  SoccerBTConfig cfg;
+  cfg.kick_walk_in = true;
+  const auto asks = [&cfg](double x, std::optional<double> age) {
+    SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+    Observation obs;
+    obs.now = 10.0;
+    obs.robot_mode = "stand";
+    obs.standing = true;
+    obs.ball_state = "tracking";
+    obs.ball_base_xy = Point2D{x, 0.0};
+    obs.ball_pos_std = 0.4;
+    if (age.has_value()) {
+      obs.ball_seen_at = obs.now - *age;
+    }
+    return !bt.tick(obs).kick_foot.empty();
+  };
+  EXPECT_TRUE(asks(0.6, 0.4));
+  EXPECT_TRUE(asks(0.6, std::nullopt));
+  EXPECT_FALSE(asks(0.6, 1.2));
+  EXPECT_FALSE(asks(0.06, 0.4));
+}
+
+// On the K1 (2026-12-31) it stepped in place for good 0.7 m to the side of the spot.
+TEST(SoccerBT, PassModeGetsBackFromAnySide)
+{
+  SoccerBTConfig cfg;
+  cfg.kick_walk_in = true;
+  cfg.pass_mode = true;
+  const std::vector<Point2D> starts = {{0.6, 0.0}, {-0.6, 0.0}, {0.0, 0.3}, {0.0, -0.7}, {0.5, 0.5},
+                                       {-0.11, 0.71}, {-0.4, -0.6}, {1.0, -0.9}};
+  for (const auto& start : starts) {
+    for (const double yaw0 : {0.0, 1.2, -2.0, 3.1}) {
+      SoccerBehaviorTree bt(defaultXmlPath(), cfg);
+      double x = start.x, y = start.y, yaw = yaw0;
+      for (int i = 0; i < 40 * 20; ++i) {
+        const auto base = [&](double px, double py) {
+          const double dx = px - x, dy = py - y;
+          return Point2D{std::cos(yaw) * dx + std::sin(yaw) * dy, -std::sin(yaw) * dx + std::cos(yaw) * dy};
+        };
+        Observation o;
+        o.now = 1.0 + 0.05 * i;
+        o.robot_mode = "walk";
+        o.ball_state = "lost";
+        o.spot_base_xy = base(0.0, 0.0);
+        o.person_base_xy = base(3.0, 0.0);
+        const auto in = bt.tick(o);
+        EXPECT_LE(std::abs(in.vx), cfg.pass_back_speed + 1e-9);
+        x += 0.05 * in.vx * std::cos(yaw);
+        y += 0.05 * in.vx * std::sin(yaw);
+        yaw += 0.05 * in.wz;
+      }
+      EXPECT_LE(std::hypot(x, y), cfg.pass_spot_exit_m) << start.x << "," << start.y << " yaw " << yaw0;
+      EXPECT_LT(std::abs(std::remainder(yaw, 2 * M_PI)), 0.15) << start.x << "," << start.y << " yaw " << yaw0;
+    }
+  }
 }
 
 TEST(SoccerBT, PassModeStandsStillWhenItMayNotPlay)
@@ -536,6 +759,7 @@ TEST(SoccerBT, LocalOnlyNavModeForbidsGoalKickButAllowsDribble)
 TEST(SoccerBT, SearchRepeatsSweepAndTurnAfterIdle)
 {
   SoccerBTConfig cfg;
+  cfg.search_down_s = 1.0;
   cfg.search_sweep_s = 1.0;
   cfg.search_turn_s = 1.0;
   cfg.search_idle_s = 1.0;
@@ -545,10 +769,11 @@ TEST(SoccerBT, SearchRepeatsSweepAndTurnAfterIdle)
   obs.robot_mode = "stand";
   obs.ball_state = "lost";
   const std::vector<std::pair<double, std::string>> steps = {
-    {0.0, "SweepHeadLastKnown"}, {1.1, "TurnInPlaceSearch"}, {2.2, "SearchIdleHold"},
-    {3.3, "SearchIdleHold"},     // idle elapsed: the search sequence completes ...
-    {3.4, "SweepHeadLastKnown"},  // ... and starts again instead of waiting forever
-    {4.5, "TurnInPlaceSearch"},
+    {0.0, "LookDownSearch"},
+    {1.1, "SweepHeadLastKnown"}, {2.2, "TurnInPlaceSearch"}, {3.3, "SearchIdleHold"},
+    {4.4, "SearchIdleHold"},     // idle elapsed: the search sequence completes ...
+    {4.5, "SweepHeadLastKnown"},  // ... and starts again, without the look down, instead of waiting forever
+    {5.6, "TurnInPlaceSearch"},
   };
   for (const auto& [now, node] : steps) {
     obs.now = now;
@@ -684,7 +909,7 @@ TEST(SoccerBT, XmlContainsTreeNodesModelForGroot2)
            "HoldZeroForKick", "HoldZeroForSettle", "InKickWindow", "IsBodyNotControllable",
            "HoldPassSpot", "IsGoalAligned", "IsPassMode", "IsKickInFlightOrCooldown", "IsNavHold", "SearchIdleHold",
            "SendKickRequest", "SlowLineUpApproach", "StandingSettled",
-           "SweepHeadLastKnown", "TurnInPlaceSearch", "TurnToLineUpFoot",
+           "LookAtLastBall", "LookDownSearch", "SweepHeadLastKnown", "TurnInPlaceSearch", "TurnToLineUpFoot",
            "WalkTowardBall"}) {
     EXPECT_NE(model_section.find(std::string("ID=\"") + id + "\""), std::string::npos)
         << "Missing node ID: " << id;
@@ -741,9 +966,9 @@ TEST(SoccerBTSnapshot, StructureNodeCountAndLiveStatus)
   EXPECT_DOUBLE_EQ(snap["tick_us"].get<double>(), 42.5);
   ASSERT_TRUE(snap["nodes"].is_array());
   // soccer_bt.xml: 1 root + 3 safety/kick-lock groups (3 each) + KickBall (15)
-  // + Dribble (4) + Chase (4) + Search (4) = 37 nodes.
-  EXPECT_EQ(snap["nodes"].size(), 40u);
-  EXPECT_EQ(snap["node_count"].get<std::size_t>(), 40u);
+  // + Pass (3) + Dribble (4) + Chase (4) + Search (6) = 42 nodes.
+  EXPECT_EQ(snap["nodes"].size(), 42u);
+  EXPECT_EQ(snap["node_count"].get<std::size_t>(), 42u);
 
   std::set<int> uids;
   std::map<int, nlohmann::json> by_uid;
@@ -759,7 +984,7 @@ TEST(SoccerBTSnapshot, StructureNodeCountAndLiveStatus)
     uids.insert(n["uid"].get<int>());
     by_uid[n["uid"].get<int>()] = n;
   }
-  EXPECT_EQ(uids.size(), 40u) << "UIDs must be unique";
+  EXPECT_EQ(uids.size(), 42u) << "UIDs must be unique";
 
   // Root is first with parent -1; every child link is mirrored by parent_uid.
   EXPECT_EQ(snap["nodes"][0]["parent_uid"].get<int>(), -1);
@@ -776,15 +1001,15 @@ TEST(SoccerBTSnapshot, StructureNodeCountAndLiveStatus)
   EXPECT_EQ(named["RootPriority"]["type"], "Control");
   EXPECT_EQ(named["RootPriority"]["status"], "RUNNING");
   EXPECT_EQ(named["SearchLostBall"]["status"], "RUNNING");
-  EXPECT_EQ(named["SweepHeadLastKnown"]["status"], "RUNNING");
-  EXPECT_EQ(named["SweepHeadLastKnown"]["type"], "Action");
+  EXPECT_EQ(named["LookDownSearch"]["status"], "RUNNING");
+  EXPECT_EQ(named["LookDownSearch"]["type"], "Action");
   EXPECT_EQ(named["SafetyBodyGuard"]["status"], "FAILURE");
   EXPECT_EQ(named["IsBodyNotControllable"]["type"], "Condition");
   EXPECT_EQ(named["IsBodyNotControllable"]["ports"]["estop"], "{estop}");
   EXPECT_EQ(named["RootPriority"]["children_uids"].size(), 8u);
 
   EXPECT_EQ(snap["intent"]["high_level_state"], "search");
-  EXPECT_EQ(snap["intent"]["active_node"], "SweepHeadLastKnown");
+  EXPECT_EQ(snap["intent"]["active_node"], "LookDownSearch");
   EXPECT_EQ(snap["obs"]["ball_state"], "lost");
   EXPECT_TRUE(snap["obs"]["ball_base_xy"].is_null());
   EXPECT_TRUE(snap["obs"]["ball_pos_std"].is_null()) << "inf must export as null";

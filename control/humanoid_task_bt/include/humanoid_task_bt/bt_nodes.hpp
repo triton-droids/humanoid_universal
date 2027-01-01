@@ -285,6 +285,36 @@ private:
 };
 
 // ---- 5. Search State Nodes (StatefulActionNode for timed sequence + halt reset) ----
+class LookAtLastBall : public BT::StatefulActionNode
+{
+public:
+  LookAtLastBall(const std::string& name, const BT::NodeConfig& config,
+                     std::shared_ptr<RuntimeContext> ctx);
+  static BT::PortsList providedPorts();
+  BT::NodeStatus onStart() override;
+  BT::NodeStatus onRunning() override;
+  void onHalted() override;
+
+private:
+  std::shared_ptr<RuntimeContext> ctx_;
+  double started_at_{0.0};
+};
+
+class LookDownSearch : public BT::StatefulActionNode
+{
+public:
+  LookDownSearch(const std::string& name, const BT::NodeConfig& config,
+                     std::shared_ptr<RuntimeContext> ctx);
+  static BT::PortsList providedPorts();
+  BT::NodeStatus onStart() override;
+  BT::NodeStatus onRunning() override;
+  void onHalted() override;
+
+private:
+  std::shared_ptr<RuntimeContext> ctx_;
+  double started_at_{0.0};
+};
+
 class SweepHeadLastKnown : public BT::StatefulActionNode
 {
 public:
